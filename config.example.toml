@@ -1,5 +1,5 @@
 # Copy to ~/.config/wisp/config.toml (or point WISP_CONFIG at it).
-# Wisp signs in with your Fly.io login. If you put claude_token or [env] here,
+# Wisp signs in with your Fly.io login. If you put claude_token or an [env] table here,
 # the file holds secrets: chmod 600 it, or Wisp refuses to read it.
 
 org = "Dev Parento"                             # your Fly.io org, by name or slug (fly orgs list)
@@ -17,7 +17,8 @@ repo_owners = ["tacoda"]                        # gh repo list for the repo pick
 # claude mcp add --scope user <name> -- npx -y <mcp-server-package>
 # """
 
-# More env vars every agent gets. A table, so it goes after the top-level keys:
+# env = ["SOME_TOKEN"]                          # names of shell env vars every agent gets
+# Or put the values here. A table, so it goes after the top-level keys:
 # [env]
 # SOME_TOKEN = "..."
 

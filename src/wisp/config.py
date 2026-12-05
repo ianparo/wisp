@@ -91,13 +91,16 @@ def load(path: Path = CONFIG_PATH) -> Settings:
     if unknown:
         raise ValueError(f"{path}: unknown keys {', '.join(sorted(unknown))}")
     check_private(path, raw)
+    if isinstance(raw.get("env"), list):  # names of shell env vars, as Harbor takes them
+        raw["env"] = {name: os.environ.get(name, "") for name in raw["env"]}
     tuples = {key: tuple(raw[key]) for key in ("repo_owners",) if key in raw}
     return Settings(**{**raw, **tuples, "repo": repo_commands(path, raw.get("repo", {}))})
 
 
 def check_private(path: Path, raw: dict) -> None:
-    """A file with secrets in it must be readable by its owner alone, like an ssh key."""
-    secrets = {"claude_token", "env"} & set(raw)
+    """A file with secrets in it must be readable by its owner alone, like an ssh key.
+    An `env` list only names shell env vars, so it holds no secret; an `[env]` table does."""
+    secrets = "claude_token" in raw or isinstance(raw.get("env"), dict)
     if secrets and path.stat().st_mode & 0o077:
         raise ValueError(f"{path} holds secrets, so only you may read it: chmod 600 {path}")
 

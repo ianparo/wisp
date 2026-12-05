@@ -87,6 +87,15 @@ def test_a_config_with_secrets_must_be_private(tmp_path):
     assert settings.claude_token == "sub" and settings.env == {"SOME_TOKEN": "x"}
 
 
+def test_an_env_list_names_shell_vars_so_the_file_may_be_readable(tmp_path, monkeypatch):
+    monkeypatch.setenv("SOME_TOKEN", "from-shell")
+    monkeypatch.delenv("UNSET_TOKEN", raising=False)
+    path = tmp_path / "config.toml"
+    path.write_text('env = ["SOME_TOKEN", "UNSET_TOKEN"]\n')
+    path.chmod(0o644)
+    assert load(path).env == {"SOME_TOKEN": "from-shell", "UNSET_TOKEN": ""}
+
+
 def test_agents_get_the_gh_accounts_token_unless_env_names_one(monkeypatch, gh_account):
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "c")
     monkeypatch.delenv("GH_TOKEN", raising=False)
