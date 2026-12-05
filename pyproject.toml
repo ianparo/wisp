@@ -1,0 +1,47 @@
+[project]
+name = "wisp-tui"
+version = "0.1.1"
+description = "One-key terminal UI for Claude Code agents on fly.io Sprites"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Ian Johnson", email = "tacoda@hey.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "pyte>=0.8.2",
+    "sprites-py>=0.8.0",
+    "textual>=8.2.8",
+]
+
+[project.urls]
+Homepage = "https://github.com/tacoda/wisp"
+Repository = "https://github.com/tacoda/wisp"
+
+[project.scripts]
+wisp = "wisp:main"
+
+[build-system]
+requires = ["uv_build>=0.11.8,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "wisp"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+# Textual declares BINDINGS as a class-level list.
+ignore = ["RUF012"]

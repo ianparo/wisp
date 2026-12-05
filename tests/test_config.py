@@ -1,0 +1,47 @@
+import pytest
+
+from wisp.config import Settings, load
+
+
+def test_no_file_means_defaults(tmp_path):
+    assert load(tmp_path / "missing.toml") == Settings()
+
+
+def test_settings_read_the_git_profile(tmp_path, monkeypatch):
+    profile = tmp_path / "gitconfig"
+    profile.write_text("[user]\n\tname = Ian\n\temail = tacoda@hey.com\n"
+                       "[core]\n\tsshCommand = ssh -i ~/.ssh/id_tacoda\n")
+    path = tmp_path / "config.toml"
+    path.write_text(f'git = "{profile}"\nrepo_owners = ["tacoda"]\n')
+    settings = load(path)
+    assert settings.repo_owners == ("tacoda",)
+    monkeypatch.setenv("SPRITES_TOKEN", "k")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "c")
+    assert settings.connect().identity.email == "tacoda@hey.com"
+
+
+def test_agents_get_the_claude_token_and_the_named_extras(monkeypatch):
+    monkeypatch.setenv("MY_CLAUDE", "sub")
+    monkeypatch.setenv("GH_TOKEN", "gh")
+    monkeypatch.delenv("UNSET_ONE", raising=False)
+    settings = Settings(claude_token_env="MY_CLAUDE", env=("GH_TOKEN", "UNSET_ONE"))
+    assert settings.agent_env() == {"GH_TOKEN": "gh", "CLAUDE_CODE_OAUTH_TOKEN": "sub"}
+
+
+def test_a_missing_claude_token_says_how_to_make_one(monkeypatch):
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    with pytest.raises(ValueError, match="claude setup-token"):
+        Settings().agent_env()
+
+
+def test_a_missing_token_names_the_env_var(monkeypatch):
+    monkeypatch.delenv("MY_SPRITES", raising=False)
+    with pytest.raises(ValueError, match="MY_SPRITES"):
+        Settings(token_env="MY_SPRITES").connect()
+
+
+def test_unknown_keys_are_rejected(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('[workspaces.x]\naccount = "y"\n')
+    with pytest.raises(ValueError, match="unknown keys workspaces"):
+        load(path)

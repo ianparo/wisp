@@ -1,0 +1,13 @@
+# Copy to ~/.config/wisp/config.toml (or point WISP_CONFIG at it).
+# This file never holds a secret: each *_env key and `env` name the env vars that do.
+
+token_env = "SPRITES_TOKEN"                     # default; your Sprites API token
+claude_token_env = "CLAUDE_CODE_OAUTH_TOKEN"    # default; from `claude setup-token` (your subscription)
+# env = ["GH_TOKEN"]                            # more local env vars every agent gets
+# base_url = "https://api.sprites.dev"
+
+git = "~/.gitconfig-tacoda"     # user.name/email for commits on the sprite
+repo_owners = ["tacoda"]        # gh repo list for the repo picker
+# gh_user = "tacoda"            # gh account to list as (default: the active gh account)
+# setup = "~/.config/wisp/setup.sh"  # run in the repo on each new sprite; the form can pick another
+# public_url = false                 # true: an agent's sprite URL opens without a Sprites login (UAT)
