@@ -1,10 +1,9 @@
 # Copy to ~/.config/wisp/config.toml (or point WISP_CONFIG at it).
-# This file never holds a secret: Wisp signs in with your Fly.io login, and
-# claude_token_env and env name the env vars that hold tokens.
+# Wisp signs in with your Fly.io login. If you put claude_token or [env] here,
+# the file holds secrets: chmod 600 it, or Wisp refuses to read it.
 
 org = "Dev Parento"                             # your Fly.io org, by name or slug (fly orgs list)
-# claude_token_env = "CLAUDE_CODE_OAUTH_TOKEN"  # default; from `claude setup-token`
-# env = ["SOME_TOKEN"]                          # more local env vars every agent gets
+# claude_token = "sk-ant-oat01-..."            # from `claude setup-token`
 git = "~/.gitconfig-tacoda"                     # user.name/email for commits on the sprite
 repo_owners = ["tacoda"]                        # gh repo list for the repo picker
 # gh_user = "tacoda"                            # gh account for the list and each sprite's GH_TOKEN
@@ -17,6 +16,10 @@ repo_owners = ["tacoda"]                        # gh repo list for the repo pick
 # claude plugin install <plugin> --marketplace <owner/marketplace-repo>
 # claude mcp add --scope user <name> -- npx -y <mcp-server-package>
 # """
+
+# More env vars every agent gets. A table, so it goes after the top-level keys:
+# [env]
+# SOME_TOKEN = "..."
 
 # Each repo's own commands, from its codebase (usually make targets or scripts):
 # [repo."tacoda/wisp"]

@@ -18,10 +18,9 @@ use. It doesn't manage local terminal panes (herdr already does that).
 ```bash
 git clone https://github.com/ianparo/wisp.git && cd wisp
 uv tool install .
-mkdir -p ~/.config/wisp && cp config.example.toml ~/.config/wisp/config.toml   # then edit it
 fly auth login                  # Wisp signs in to Sprites with your Fly.io login
 claude setup-token              # prints a long-lived token for your subscription
-export CLAUDE_CODE_OAUTH_TOKEN=...
+wisp init                       # asks for your org and that token, writes the config
 wisp
 ```
 
@@ -29,17 +28,24 @@ To run from the clone instead, use `uv run wisp`.
 
 ## Config
 
-Only `org` is required, and the file never holds a secret:
+`wisp init` writes `~/.config/wisp/config.toml` with mode 600. It asks for your org, your
+Claude token, a git profile, and repo owners. It won't replace an existing file unless you pass
+`--force`. Add the other keys by hand. Only `org` is required. If the file holds `claude_token` or `[env]`, it holds secrets, so only
+you may read it. If the file is readable by group or others, Wisp refuses to start and tells you
+to run `chmod 600`.
 
 ```toml
 org = "Dev Parento"                             # your Fly.io org, by name or slug
-# claude_token_env = "CLAUDE_CODE_OAUTH_TOKEN"  # the env var with your Claude token
-# env = ["SOME_TOKEN"]                          # more env vars every agent gets
+claude_token = "sk-ant-oat01-..."               # from `claude setup-token`
 git = "~/.gitconfig-tacoda"                     # a gitconfig profile file
 repo_owners = ["tacoda"]                        # where the repo list comes from
 # gh_user = "tacoda"                            # gh account for repos and each sprite
 # public_url = false                            # true: a sprite's URL needs no login
 # setup = "..."                                 # your tools, on every new sprite
+
+# More env vars every agent gets. A table, so it goes after the top-level keys:
+# [env]
+# SOME_TOKEN = "..."
 
 # Each repo's own commands, from its codebase (usually make targets or scripts):
 # [repo."tacoda/wisp"]
@@ -58,7 +64,7 @@ answers, the list fills in when it does.
 
 Each sprite gets a GitHub token as `GH_TOKEN`, so agents can clone private repos and push. The
 token comes from `gh auth token` for `gh_user`, or for gh's active account. To use another
-token, put `GH_TOKEN` in `env`.
+token, put `GH_TOKEN` in `[env]`.
 
 ## How an agent and its sprite fit together
 

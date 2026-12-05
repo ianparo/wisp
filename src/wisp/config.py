@@ -1,9 +1,9 @@
 """Settings, read from ~/.config/wisp/config.toml. Every key is optional but `org`.
 
-The file never holds a secret. Wisp signs in to Sprites with your Fly.io login
-(`fly auth login`), in the organization `org` names. `claude_token_env` names the
-env var with your Claude subscription token (from `claude setup-token`), and `env`
-names more local env vars to pass to every agent. `git` names a gitconfig profile
+Wisp signs in to Sprites with your Fly.io login (`fly auth login`), in the
+organization `org` names. `claude_token` is your Claude subscription token (from
+`claude setup-token`), and the `[env]` table holds more env vars to pass to every
+agent. A file that holds either must be readable by you alone (chmod 600). `git` names a gitconfig profile
 file: its user.name and user.email go onto every sprite. `setup` installs your tools on
 every new sprite, which is how a sprite gets them: Sprites has no base image. A
 `[repo."owner/name"]` table holds that repo's own setup, serve, and port.
@@ -19,7 +19,7 @@ from wisp.local import fly_token, gh_token, git_identity, list_repos, org_slug
 from wisp.sprites import TOKEN_VAR, Account, Sprites
 
 CONFIG_PATH = Path(os.getenv("WISP_CONFIG", "~/.config/wisp/config.toml")).expanduser()
-KEYS = {"org", "claude_token_env", "env", "git", "repo_owners", "gh_user", "public_url", "setup",
+KEYS = {"org", "claude_token", "env", "git", "repo_owners", "gh_user", "public_url", "setup",
         "repo"}
 REPO_KEYS = {"setup", "serve", "port"}
 
@@ -40,8 +40,8 @@ class RepoCommands:
 @dataclass(frozen=True)
 class Settings:
     org: str = ""  # the Fly.io organization that owns your sprites: its slug or its name
-    claude_token_env: str = TOKEN_VAR  # your subscription token, from `claude setup-token`
-    env: tuple[str, ...] = ()  # more local env vars for every agent, like GH_TOKEN
+    claude_token: str = ""  # your subscription token, from `claude setup-token`
+    env: dict[str, str] = field(default_factory=dict)  # more env vars for every agent
     git: str | None = None  # gitconfig profile file, e.g. ~/.gitconfig-tacoda
     repo_owners: tuple[str, ...] = ()  # gh owners for the repo list; yours when empty
     gh_user: str | None = None  # gh account for repos and the sprite; the active one when unset
@@ -59,13 +59,14 @@ class Settings:
         return list_repos(self.repo_owners, self.gh_user)
 
     def agent_env(self) -> dict[str, str]:
-        """What every agent gets: each name in `env` that is set, a GitHub token, and the
-        Claude token. The GitHub token is GH_TOKEN from `env`, else the gh account's own."""
-        claude = os.environ.get(self.claude_token_env)
+        """What every agent gets: the `env` table, a GitHub token, and the Claude token.
+        The GitHub token is GH_TOKEN from `env`, else the gh account's own. The Claude token
+        is `claude_token`, else the CLAUDE_CODE_OAUTH_TOKEN env var."""
+        claude = self.claude_token or os.environ.get(TOKEN_VAR)
         if not claude:
-            raise ValueError(f"Set {self.claude_token_env} to your Claude subscription token. "
+            raise ValueError("Set claude_token in the config to your Claude subscription token. "
                              "Run `claude setup-token` to make one.")
-        extra = {name: os.environ[name] for name in self.env if os.environ.get(name)}
+        extra = {name: value for name, value in self.env.items() if value}
         if "GH_TOKEN" not in extra and (github := gh_token(self.gh_user)):
             extra["GH_TOKEN"] = github
         return {**extra, TOKEN_VAR: claude}
@@ -89,8 +90,16 @@ def load(path: Path = CONFIG_PATH) -> Settings:
     unknown = set(raw) - KEYS
     if unknown:
         raise ValueError(f"{path}: unknown keys {', '.join(sorted(unknown))}")
-    tuples = {key: tuple(raw[key]) for key in ("repo_owners", "env") if key in raw}
+    check_private(path, raw)
+    tuples = {key: tuple(raw[key]) for key in ("repo_owners",) if key in raw}
     return Settings(**{**raw, **tuples, "repo": repo_commands(path, raw.get("repo", {}))})
+
+
+def check_private(path: Path, raw: dict) -> None:
+    """A file with secrets in it must be readable by its owner alone, like an ssh key."""
+    secrets = {"claude_token", "env"} & set(raw)
+    if secrets and path.stat().st_mode & 0o077:
+        raise ValueError(f"{path} holds secrets, so only you may read it: chmod 600 {path}")
 
 
 def repo_commands(path: Path, tables: dict) -> dict[str, RepoCommands]:

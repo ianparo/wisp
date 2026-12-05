@@ -31,15 +31,19 @@ def fly_token() -> str:
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
-def org_slug(org: str) -> str:
-    """The Fly.io org's slug, given its slug or its name ("Dev Parento" -> "dev-parento")."""
+def fly_orgs() -> dict[str, str]:
+    """Your Fly.io orgs as {slug: name}, or {} when fly can't say."""
     result = subprocess.run(["fly", "orgs", "list", "--json"], capture_output=True, text=True,
                             check=False)
     try:
-        orgs = json.loads(result.stdout)  # {slug: name}
+        return json.loads(result.stdout)
     except ValueError:
-        return org
-    return next((slug for slug, name in orgs.items() if org in (slug, name)), org)
+        return {}
+
+
+def org_slug(org: str) -> str:
+    """The Fly.io org's slug, given its slug or its name ("Dev Parento" -> "dev-parento")."""
+    return next((slug for slug, name in fly_orgs().items() if org in (slug, name)), org)
 
 
 def gh_token(gh_user: str | None) -> str:

@@ -10,8 +10,9 @@ from dataclasses import dataclass, field, replace
 from typing import TextIO
 
 from wisp.commands import dispatch
-from wisp.config import Settings, load
+from wisp.config import CONFIG_PATH, Settings, load
 from wisp.core import Order, error_text
+from wisp.init import init
 from wisp.orders import from_args
 from wisp.sprites import Sprites
 
@@ -28,8 +29,10 @@ def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(
         prog="wisp", description="One-key terminal UI for Claude Code agents on fly.io Sprites.",
         epilog="Config: ~/.config/wisp/config.toml (set org). Wisp uses your Fly.io login, "
-               "and the Claude token from CLAUDE_CODE_OAUTH_TOKEN.")
+               "and the Claude token from claude_token in the config.")
     sub = root.add_subparsers(dest="command")
+    i = sub.add_parser("init", help="write a first config file from a few questions")
+    i.add_argument("--force", action="store_true", help="replace an existing config file")
     a = sub.add_parser("agent", help="start agents, each with its own sprite, without the TUI",
                        epilog=EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("prompt", nargs="?", help='the task, or "-" to read it from stdin')
@@ -103,6 +106,12 @@ def start_agents(args, connect, io: Streams | None = None, settings: Settings | 
 
 def main(argv: list[str] | None = None) -> None:
     args = parser().parse_args(argv)
+    if args.command == "init":
+        try:
+            init(CONFIG_PATH, force=args.force)
+        except (ValueError, OSError) as error:
+            sys.exit(f"wisp: {error}")
+        return
     try:
         settings = load()
     except (ValueError, OSError) as error:
