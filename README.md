@@ -15,7 +15,7 @@ use. It doesn't manage local terminal panes (herdr already does that).
 ## Install
 
 ```bash
-git clone https://github.com/tacoda/wisp.git && cd wisp
+git clone https://github.com/ianparo/wisp.git && cd wisp
 uv tool install .
 mkdir -p ~/.config/wisp && cp config.example.toml ~/.config/wisp/config.toml   # then edit it
 claude setup-token              # prints a long-lived token for your subscription

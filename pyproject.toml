@@ -16,8 +16,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/tacoda/wisp"
-Repository = "https://github.com/tacoda/wisp"
+Homepage = "https://github.com/ianparo/wisp"
+Repository = "https://github.com/ianparo/wisp"
 
 [project.scripts]
 wisp = "wisp:main"
