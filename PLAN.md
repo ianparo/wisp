@@ -41,7 +41,7 @@ replaces Boat's `box.live` check, and it keeps polling from waking sprites.
 
 ## Status
 
-Phases 1-5 done (2026-12-05): 89 tests, ruff clean, Code Health 10 on every
+Phases 1-5 done and the live check passed (2026-12-05): 91 tests, ruff clean, Code Health 10 on every
 file. A checkpoint save is quick on Sprites (about 0.7 s, measured in wipp), so
 it notifies instead of landing in the inbox. Phase 6 is next.
 
@@ -73,15 +73,25 @@ gate passing.
    follow-up, sleep, wake, checkpoint, restore, destroy. The live run waits on
    a go-ahead, because it creates real sprites.
 
-## Risks to check live
+## Live check (2026-12-05)
 
-- Whether a running service keeps a sprite awake on its own, or needs the held
-  task (Harbor's old backend held one through `sprite-env`).
-- Whether `claude` is on the default sprite image, and whether the sprite
-  image sets `ANTHROPIC_API_KEY` or a `/login` of its own.
-- Whether `create_service` on an existing name replaces it, so one service
-  name can serve every turn.
-- Whether `list_services` on a warm sprite wakes it.
+Run against real Sprites with the subscription token. What held, and what changed:
+
+- A turn and a `--continue` follow-up both answered (`PONG`, then `PING`);
+  create plus the first turn took 6 s.
+- Steer stopped a turn and the new one answered; interrupt stopped a turn.
+- A held task keeps a sprite awake (60 s probe); a service alone does not
+  (cold after about 35 s). The turn's task hold works inside the service.
+- Claude Code 2.1.319 is on the image at `/home/sprite/.local/bin`. The user is
+  `sprite`, home `/home/sprite`.
+- Checkpoint save 0.3 s, restore 3.0 s; restoring rolls the conversation back.
+- Fixed: `list_all_sprites` leaves `status` empty, so `boxes()` pages
+  `list_sprites` instead. That call returns labels too, despite wipp's note.
+- Fixed: `list_checkpoints` includes the live state as `Current`; it's filtered.
+- Fixed: `list_sprites` reported a working sprite as `cold` once mid-turn. A
+  sprite that was working keeps that for one more look.
+- Claude Code refuses a bare `sleep` as a foreground command, so a long test
+  turn needs a real command.
 
 ## Non-goals
 

@@ -46,7 +46,8 @@ class FakeSprite:
         return CompletedProcess(args, self.owner.exit_code, self.owner.stdout.encode(), b"boom")
 
     def list_checkpoints(self):
-        return [SimpleNamespace(id="v1", comment="", create_time=datetime(2026, 12, 5, 9, tzinfo=UTC)),
+        return [SimpleNamespace(id="Current", comment="", create_time=None),
+                SimpleNamespace(id="v1", comment="", create_time=datetime(2026, 12, 5, 9, tzinfo=UTC)),
                 SimpleNamespace(id="v2", comment="tests pass",
                                 create_time=datetime(2026, 12, 5, 11, tzinfo=UTC))]
 
@@ -70,9 +71,17 @@ class FakeClient:
     def __init__(self, status="running"):
         self.calls, self.log, self.stdout, self.exit_code = [], LOG, "", 0
         self.stream = [SimpleNamespace(type="info", data="done", error=None)]
+        self.pages = []
         self.status = status  # the agent service's status, or "" for no service
 
-    def list_all_sprites(self, prefix=None):
+    def list_sprites(self, options):
+        self.pages.append(options)
+        listed = self.listed()
+        if options.continuation_token is None:
+            return SimpleNamespace(sprites=listed[:1], has_more=True, next_continuation_token="p2")
+        return SimpleNamespace(sprites=listed[1:], has_more=False, next_continuation_token=None)
+
+    def listed(self):
         info = {"primary_region": "ord", "url": "https://wisp-a.sprites.app", "created_at": None}
         return [SimpleNamespace(name="wisp-a", status="running", labels=[LABEL], **info),
                 SimpleNamespace(name="wisp-b", status="cold", labels=[], **info)]
@@ -123,8 +132,9 @@ def turn_env(client):
     return {key: value for key, _, value in pairs}
 
 
-def test_boxes_lists_wisp_sprites_by_prefix_and_reads_the_ledger(sprites):
+def test_boxes_lists_wisp_sprites_by_prefix_and_reads_the_ledger(sprites, client):
     boxes = sprites.boxes()
+    assert [p.prefix for p in client.pages] == ["wisp-", "wisp-"]  # every page
     assert [b.id for b in boxes] == ["wisp-a", "wisp-b"]
     assert boxes[0].live and not boxes[1].live
     assert boxes[0].labels == {"wisp/task": "fix tests", "wisp/repo": "tacoda/wisp",
@@ -136,6 +146,13 @@ def test_a_sleeping_agent_is_never_read(sprites, client):
                                  labels={"wisp/task": "write docs"}))
     assert agent == Agent("wisp-b", "claude", None, running=False, preview="write docs")
     assert client.calls == []
+
+
+def test_a_cold_blip_right_after_working_keeps_it_working_for_one_look(sprites):
+    up, blip = sprites.boxes()[0], Box("wisp-a", "wisp-a", "cold", live=False)
+    assert sprites.agent_of(up).running
+    assert sprites.agent_of(blip).running  # Sprites said cold mid-turn once
+    assert not sprites.agent_of(blip).running  # still cold: it really sleeps
 
 
 def test_a_running_agent_reads_its_service_and_log(sprites):

@@ -7,8 +7,8 @@ one file holds the whole conversation. Everything here turns that log and the
 SDK's models into Wisp's small types (Box, Agent, Line, Result).
 
 A sprite that isn't `running` is never read, because any request wakes it.
-What Wisp knows about a sleeping agent comes from the local ledger. The Sprites
-API doesn't return labels, so the `wisp-` name prefix is how Wisp finds its own.
+What Wisp knows about a sleeping agent comes from the local ledger, and the
+`wisp-` name prefix is how Wisp finds its own sprites.
 
 Secrets never go into a service's env, which Sprites stores. Each turn gets a
 private env file over exec, and the turn reads it and deletes it.
@@ -18,16 +18,17 @@ import json
 import re
 import secrets
 import shlex
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sprites import SpritesClient, URLSettings
+from sprites import ListOptions, SpritesClient, URLSettings
 
 from wisp.core import Agent, Artifact, Box, Checkpoint, GitIdentity, Line, Order, Result
 from wisp.inbox import STATE
 
 DEFAULT_URL = "https://api.sprites.dev"
-LABEL = "wisp"  # set on create; the API doesn't return it, so PREFIX is the real handle
+LABEL = "wisp"  # set on create, so the sprite says who made it
 PREFIX = "wisp-"
 HOME = "/home/sprite"  # the default sprite user's home
 SERVICE = "wisp-agent"
@@ -53,7 +54,8 @@ if [ ! -e ~/.wisp/turn.env ]; then sprite-env services stop wisp-agent; exit 0; 
 rm -f ~/.wisp/turn.env
 printf '%s\n' "$WISP_LINE" >> ~/.wisp/log.jsonl
 unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
-sprite-env curl -X POST /v1/tasks -d "{\"name\": \"$WISP_TURN\", \"expire\": \"5m\"}" >/dev/null 2>&1
+sprite-env curl -X POST /v1/tasks -d "{\"name\": \"$WISP_TURN\", \"expire\": \"5m\"}" \
+  >> ~/.wisp/run.log 2>&1
 ( while true; do sleep 60
   sprite-env curl -X PUT "/v1/tasks/$WISP_TURN" -d '{"expire": "5m"}' >/dev/null 2>&1; done ) &
 heartbeat=$!
@@ -245,6 +247,7 @@ class Sprites:
         self.identity = identity  # set on every sprite before an agent starts
         self.ledger_path = ledger_path
         self.public_url = public_url  # anyone with the link can open an agent's app, for UAT
+        self.working: set[str] = set()  # sprites whose agent was working at the last look
 
     @classmethod
     def connect(cls, token: str, base_url: str | None, env: dict[str, str],
@@ -256,8 +259,18 @@ class Sprites:
 
     def boxes(self) -> list[Box]:
         ledger = load_ledger(self.ledger_path)
-        return [self._box(s, ledger.get(s.name, {}))
-                for s in self.client.list_all_sprites(prefix=PREFIX)]
+        return [self._box(s, ledger.get(s.name, {})) for s in self._listed()]
+
+    def _listed(self) -> list:
+        """Every wisp sprite, with its status. (list_all_sprites leaves status empty.)"""
+        found, token = [], None
+        while True:
+            page = self.client.list_sprites(
+                ListOptions(prefix=PREFIX, max_results=100, continuation_token=token))
+            found += page.sprites
+            if not page.has_more:
+                return found
+            token = page.next_continuation_token
 
     @staticmethod
     def _box(s, record: dict) -> Box:
@@ -284,16 +297,23 @@ class Sprites:
     # Agents: Claude Code, one per sprite, one turn at a time
 
     def agent_of(self, box: Box) -> Agent:
-        """The sprite's agent. Its log is read only while the sprite is up."""
+        """The sprite's agent. Its log is read only while the sprite is up.
+
+        Sprites sometimes reports a working sprite as cold for one look, mid-turn (seen
+        live). So a sprite that was working at the last look stays working for one more.
+        """
         labels = box.labels
         agent = Agent(box.id, "claude", labels.get("wisp/model") or None, running=False,
                       preview=labels.get("wisp/task", ""))
         if not box.live:
-            return agent
+            # ponytail: one-look grace for a status blip; a real sleep shows on the next look.
+            was_working = box.id in self.working
+            self.working.discard(box.id)
+            return replace(agent, running=was_working)
         entries = self._log(box.id)
-        state = self._service_status(box.id)
-        return Agent(agent.id, agent.harness, agent.model, running=state in WORKING,
-                     preview=agent.preview, prompts=prompts_in(entries))
+        running = self._service_status(box.id) in WORKING
+        (self.working.add if running else self.working.discard)(box.id)
+        return replace(agent, running=running, prompts=prompts_in(entries))
 
     def events(self, name: str, agent_id: str | None = None) -> list[Line]:
         return [line for e in self._log(name) if (line := to_line(e))]
@@ -361,8 +381,8 @@ class Sprites:
     # Checkpoints: saved states of one agent's sprite
 
     def checkpoints(self, name: str) -> list[Checkpoint]:
-        """Newest first."""
-        found = self.client.sprite(name).list_checkpoints()
+        """Newest first. Sprites lists the live state as "Current"; it isn't a checkpoint."""
+        found = [c for c in self.client.sprite(name).list_checkpoints() if c.id != "Current"]
         found = sorted(found, key=lambda c: c.create_time.timestamp() if c.create_time else 0,
                        reverse=True)
         return [Checkpoint(c.id, c.comment or "", c.create_time) for c in found]
