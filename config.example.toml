@@ -1,13 +1,25 @@
 # Copy to ~/.config/wisp/config.toml (or point WISP_CONFIG at it).
-# This file never holds a secret: each *_env key and `env` name the env vars that do.
+# This file never holds a secret: Wisp signs in with your Fly.io login, and
+# claude_token_env and env name the env vars that hold tokens.
 
-token_env = "SPRITES_TOKEN"                     # default; your Sprites API token
-claude_token_env = "CLAUDE_CODE_OAUTH_TOKEN"    # default; from `claude setup-token` (your subscription)
-# env = ["GH_TOKEN"]                            # more local env vars every agent gets
-# base_url = "https://api.sprites.dev"
+org = "Dev Parento"                             # your Fly.io org, by name or slug (fly orgs list)
+# claude_token_env = "CLAUDE_CODE_OAUTH_TOKEN"  # default; from `claude setup-token`
+# env = ["SOME_TOKEN"]                          # more local env vars every agent gets
+git = "~/.gitconfig-tacoda"                     # user.name/email for commits on the sprite
+repo_owners = ["tacoda"]                        # gh repo list for the repo picker
+# gh_user = "tacoda"                            # gh account for the list and each sprite's GH_TOKEN
+# public_url = false                            # true: a sprite's URL opens without a Sprites login
 
-git = "~/.gitconfig-tacoda"     # user.name/email for commits on the sprite
-repo_owners = ["tacoda"]        # gh repo list for the repo picker
-# gh_user = "tacoda"            # gh account for the repo list and the sprite's GH_TOKEN (default: active)
-# setup = "~/.config/wisp/setup.sh"  # run in the repo on each new sprite; the form can pick another
-# public_url = false                 # true: an agent's sprite URL opens without a Sprites login (UAT)
+# Your tools, installed on every new sprite before the clone. Sprites has no base
+# image, so this is how a sprite gets plugins and MCP servers. Use --scope user
+# for MCP servers: agents run in the repo folder, not in ~.
+# setup = """
+# claude plugin install <plugin> --marketplace <owner/marketplace-repo>
+# claude mcp add --scope user <name> -- npx -y <mcp-server-package>
+# """
+
+# Each repo's own commands, from its codebase (usually make targets or scripts):
+# [repo."tacoda/wisp"]
+# setup = "make setup"          # runs in the clone before the agent starts
+# serve = "make serve"          # runs the project for UAT
+# port = 8000                   # where serve listens

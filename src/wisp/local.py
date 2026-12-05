@@ -1,5 +1,6 @@
-"""Things Wisp reads from your own machine: git profiles and gh repos."""
+"""Things Wisp reads from your own machine: git profiles, gh repos, and your fly login."""
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -22,6 +23,23 @@ def git_identity(profile: str) -> GitIdentity:
     if not (name and email):
         raise ValueError(f"{profile}: needs user.name and user.email")
     return GitIdentity(name=name, email=email)
+
+
+def fly_token() -> str:
+    """Your Fly.io login's token (`fly auth token`), or "" when you aren't logged in."""
+    result = subprocess.run(["fly", "auth", "token"], capture_output=True, text=True, check=False)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def org_slug(org: str) -> str:
+    """The Fly.io org's slug, given its slug or its name ("Dev Parento" -> "dev-parento")."""
+    result = subprocess.run(["fly", "orgs", "list", "--json"], capture_output=True, text=True,
+                            check=False)
+    try:
+        orgs = json.loads(result.stdout)  # {slug: name}
+    except ValueError:
+        return org
+    return next((slug for slug, name in orgs.items() if org in (slug, name)), org)
 
 
 def gh_token(gh_user: str | None) -> str:

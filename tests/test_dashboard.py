@@ -1,12 +1,12 @@
 from datetime import UTC, datetime, timedelta
 
 from wisp.core import Agent, Box, Result
-from wisp.dashboard import agent_row, metrics
-from wisp.view import Pick, result_rows, status
+from wisp.dashboard import agent_row, agents_title, fit, result_rows, status
+from wisp.view import Pick
 
 NOW = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
-UP = Box("b1", "agent-fix", "ready", live=True, labels={"wisp/repo": "tacoda/wisp"})
-ASLEEP = Box("b2", "agent-docs", "cold", live=False)
+UP = Box("b1", "wisp-fix", "running", live=True, labels={"wisp/repo": "tacoda/wisp"})
+COLD = Box("b2", "wisp-docs", "cold", live=False)
 
 
 def agent(running, reply=""):
@@ -14,25 +14,24 @@ def agent(running, reply=""):
     return Agent("a1", "claude", None, running=running, preview="Fix the test", results=results)
 
 
-def test_metrics_count_working_inbox_and_running():
-    fleet = [Pick(Box("b1", "x", "running", live=True), agent(True)),
-             Pick(ASLEEP, agent(False)), Pick(Box("b3", "y", "cold", live=False))]
-    assert metrics(fleet, inbox=2) == [("agents working", "1"), ("in inbox", "2"),
-                                       ("sprites running", "1")]
+def test_the_agents_title_carries_the_number_working():
+    fleet = [Pick(UP, agent(True)), Pick(COLD, agent(False)), Pick(Box("b3", "y", "warm", False))]
+    assert agents_title(fleet) == "Agents · 1 working · n starts one"
+    assert agents_title([]) == "Agents · 0 working · n starts one"
 
 
-def test_status_says_the_most_urgent_thing():
+def test_status_makes_done_and_needs_you_obvious():
     assert status(Pick(UP, agent(True)), NOW).plain == "● working"
-    assert status(Pick(UP, agent(False, "Ship it?")), NOW).plain == "? asks"
-    assert status(Pick(UP, agent(False, "Done.")), NOW).plain == "○ waiting"
-    assert status(Pick(ASLEEP, agent(False)), NOW).plain == "○ waiting, cold"
-    assert status(Pick(ASLEEP, agent(False, "Ship it?")), NOW).plain == "? asks, cold"
-    assert status(Pick(ASLEEP), NOW).plain == "■ cold, no agent"
+    assert status(Pick(UP, agent(False, "Ship it?")), NOW).plain == "? needs you"
+    assert status(Pick(UP, agent(False, "Done.")), NOW).plain == "✓ done"
+    assert status(Pick(COLD, agent(False)), NOW).plain == "✓ done, cold"
+    assert status(Pick(COLD, agent(False, "Ship it?")), NOW).plain == "? needs you, cold"
+    assert status(Pick(COLD), NOW).plain == "■ no agent"
 
 
 def test_an_agent_row_shows_status_harness_task_and_repo():
     assert agent_row(Pick(UP, agent(True)), NOW).plain == (
-        "● working  claude  Fix the test  tacoda/wisp")
+        "● working  claude\nFix the test  tacoda/wisp")
 
 
 def test_result_rows_are_newest_first():
@@ -45,14 +44,11 @@ def test_result_rows_are_newest_first():
 
 def test_an_agents_info_line_names_its_model_repo_and_sprite():
     from wisp.agent_view import info
-    box = Box("b1", "wisp-fix", "running", live=True, labels={"wisp/repo": "tacoda/wisp"})
-    line = info(Pick(box, Agent("b1", "claude", "opus", running=True))).plain
+    line = info(Pick(UP, Agent("a1", "claude", "opus", running=True))).plain
     assert line == "● working  claude  model opus  tacoda/wisp  sprite wisp-fix (running)"
 
 
-def test_an_inbox_row_shows_age_kind_agent_and_what_it_said():
-    from wisp.dashboard import inbox_row
-    from wisp.inbox import Item
-    item = Item("k", "asks", "Ship it?", "b1", NOW)
-    assert inbox_row(item, {"b1": "agent-fix"}).plain == "12:00  ? asks  agent-fix  Ship it?"
-    assert inbox_row(Item("k", "waiting", "Done."), {}).plain == "○ waiting  Done."
+def test_a_row_fits_its_lines_to_the_panel():
+    row = fit(agent_row(Pick(UP, agent(True)), NOW), width=14, lines=2)
+    first, second = row.plain.split("\n")
+    assert first == "● working  cl…" and second == "Fix the test …"

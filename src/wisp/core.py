@@ -93,6 +93,11 @@ class Artifact:
     ref: str = ""  # a path for diff, file, and image; an agent id for conversation
 
 
+def strict(commands: str) -> str:
+    """A setup of any number of lines, in a subshell that stops at the first failing line."""
+    return f"(set -e\n{commands.strip()}\n)"
+
+
 @dataclass(frozen=True)
 class Order:
     """Start an agent: this task, on this repo, with this model."""
@@ -100,9 +105,8 @@ class Order:
     prompt: str
     model: str = ""
     repo: str = ""
-    setup: str = ""  # a shell script, run in the repo before the agent starts
-    serve: str = ""  # the command that runs the project on port 8080, for UAT
-    evidence: str = ""  # the command that records screenshots, videos, or reports
+    setup: str = ""  # the repo's own setup command, run in the clone before the agent starts
+    tools: str = ""  # the setup every sprite gets first, in ~: installs your tools
 
     @property
     def folder(self) -> str:
@@ -111,13 +115,18 @@ class Order:
     def clone_command(self) -> str:
         """Clone once. A second order on the same box reuses the folder."""
         url = f"https://github.com/{self.repo}.git"
-        return (f"[ -d {self.folder} ] || gh repo clone {self.repo} {self.folder}"
-                f" || git clone {url} {self.folder}")
+        # Grouped: in sh, && and || bind equally, so an ungrouped clone's fallbacks would run
+        # after a failed step before it, and the start would carry on.
+        return (f"{{ [ -d {self.folder} ] || gh repo clone {self.repo} {self.folder}"
+                f" || git clone {url} {self.folder}; }}")
 
     def prepare_command(self, identity: GitIdentity | None) -> str | None:
-        """Shell setup before the agent starts: git identity, then the repo clone."""
-        steps = [identity.command()] if identity else []
+        """Shell setup before the agent starts: your tools, git identity, the repo clone,
+        then the repo's own setup."""
+        steps = [f"cd ~ && {strict(self.tools)}"] if self.tools else []
+        steps += [identity.command()] if identity else []
         steps += [self.clone_command()] if self.repo else []
+        steps += [f"cd {self.folder} && {strict(self.setup)}"] if self.repo and self.setup else []
         return " && ".join(steps) or None
 
     def task(self) -> str:
@@ -125,12 +134,3 @@ class Order:
             return self.prompt
         # The user's words come first, so previews show the task, not this note.
         return f"{self.prompt}\n\n(The repository {self.repo} is cloned at {self.folder}.)"
-
-
-@dataclass(frozen=True)
-class Checkpoint:
-    """A saved state of an agent's sprite. Restoring one rolls its disk back to then."""
-
-    id: str
-    comment: str = ""
-    created: datetime | None = None

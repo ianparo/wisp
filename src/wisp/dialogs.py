@@ -1,10 +1,11 @@
-"""Small modal dialogs: a one-line question, and yes or no."""
+"""Small modal dialogs: a one-line question, yes or no, and one full text to read."""
 
+from rich.markdown import Markdown
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, Label
+from textual.widgets import Button, Input, Label, Static
 
 
 class Ask(ModalScreen[str | None]):
@@ -54,3 +55,24 @@ class Confirm(ModalScreen[bool]):
 
     def action_answer(self, yes: bool) -> None:
         self.dismiss(yes)
+
+
+class ResultScreen(ModalScreen[None]):
+    """One full reply, as Markdown. C copies it, escape closes it."""
+
+    BINDINGS = [Binding("escape", "dismiss", "Close"), Binding("C", "app.copy", "Copy")]
+
+    def __init__(self, title: str, text: str):
+        super().__init__()
+        self.title_text, self.text = title, text
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="result"):
+            yield Static(Markdown(self.text))
+
+    def on_mount(self) -> None:
+        self.query_one("#result").border_title = self.title_text
+        self.query_one("#result").border_subtitle = "C copy · esc close"
+
+    def copy_text(self) -> str:
+        return self.text

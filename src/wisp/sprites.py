@@ -6,53 +6,56 @@ sprite. Wisp writes its own prompt and end-of-turn lines into the same log, so
 one file holds the whole conversation. Everything here turns that log and the
 SDK's models into Wisp's small types (Box, Agent, Line, Result).
 
-A sprite that isn't `running` is never read, because any request wakes it.
-What Wisp knows about a sleeping agent comes from the local ledger, and the
-`wisp-` name prefix is how Wisp finds its own sprites.
+A sprite that isn't `running` is never read, because any request starts it.
+What Wisp knows about a cold agent comes from the local ledger, and the `wisp-`
+name prefix is how Wisp finds its own sprites.
 
 Secrets never go into a service's env, which Sprites stores. Each turn gets a
 private env file over exec, and the turn reads it and deletes it.
 """
 
 import json
+import os
 import re
 import secrets
 import shlex
-from dataclasses import replace
+import time
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 from sprites import ListOptions, SpritesClient, URLSettings
 
-from wisp.core import Agent, Artifact, Box, Checkpoint, GitIdentity, Line, Order, Result
-from wisp.inbox import STATE
+from wisp.core import Agent, Artifact, Box, GitIdentity, Line, Order, Result
 
-DEFAULT_URL = "https://api.sprites.dev"
+STATE = Path(os.getenv("XDG_STATE_HOME", "~/.local/state")).expanduser() / "wisp"
 LABEL = "wisp"  # set on create, so the sprite says who made it
 PREFIX = "wisp-"
 HOME = "/home/sprite"  # the default sprite user's home
 SERVICE = "wisp-agent"
 APP = "wisp-app"  # the project, served for UAT
-APP_PORT = 8080  # the port the sprite's URL reaches
-SERVE_LOG = "~/.wisp/serve.log"
-EVIDENCE_LOG = "~/.wisp/evidence.log"
-EVIDENCE_TIMEOUT_SECONDS = 1800  # browser test suites run long
 LOG = "~/.wisp/log.jsonl"  # the conversation: Wisp's lines and Claude's stream-json
 RUN_LOG = "~/.wisp/run.log"  # setup output and Claude's stderr
+SERVE_LOG = "~/.wisp/serve.log"
 LEDGER_PATH = STATE / "agents.json"
 SETUP_TIMEOUT_SECONDS = 600
-LOG_LINES = 2000
+LOG_LINES = 5000
+FOLLOW_SECONDS = 2.0  # how often a running turn's log is read again
 WORKING = {"starting", "running"}
 TURN_BREAKS = {"wisp.end", "wisp.prompt"}
 TOKEN_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
+TOOL_ARGS = ("skill", "subagent_type", "description", "command", "file_path", "path", "pattern",
+             "url", "query")
+RESULT_LINES = 12  # tool output lines kept in agent.log, per tool call
+RESULT_WIDTH = 200
 
 # Each turn, saved as ~/.wisp/turn.sh and run as a service. The prompt, model,
 # token, and log line arrive in ~/.wisp/turn.env, so no user text is spliced into
 # shell and no secret sits in the service's env. A service that exits gets
-# restarted, and a cold wake restarts it too: with no turn.env left, it stops
+# restarted, and a cold start restarts it too: with no turn.env left, it stops
 # instead of repeating the turn. ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN go
 # first, because either one beats the subscription token. The held task keeps
-# the sprite awake while Claude works.
+# the sprite running while Claude works.
 TURN_SCRIPT = r"""cd ~
 if [ ! -e ~/.wisp/turn.env ]; then sprite-env services stop wisp-agent; exit 0; fi
 . ~/.wisp/turn.env
@@ -90,8 +93,8 @@ DIFF_SCRIPT = r"""for d in REPOS; do
   [ -n "$status" ] && echo "$status"
   git -C "$d" --no-pager diff "$base"
 done""".replace("BASE", BASE)
-# Tab-separated `kind<TAB>path` lines: changed repos and their changed files, the
-# evidence files, then images from the last day under ~ and /tmp.
+# Tab-separated `kind<TAB>path` lines: changed repos and their changed files, then
+# images from the last day under ~ and /tmp.
 LIST_SCRIPT = r"""for d in ~/*/; do
   [ -d "$d.git" ] || continue
   BASE
@@ -102,27 +105,19 @@ LIST_SCRIPT = r"""for d in ~/*/; do
 done
 find ~ /tmp -maxdepth 4 -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.gif' \
   -o -iname '*.webp' \) -mmin -1440 -not -path '*/.git/*' -not -path '*/node_modules/*' -not -path '*/.wisp/*' 2>/dev/null |
-  head -50 | while read -r f; do printf 'image\t%s\n' "$f"; done
-find ~/.wisp/evidence -type f 2>/dev/null | sort | head -200 |
-  while read -r f; do printf 'evidence\t%s\n' "$f"; done""".replace("BASE", BASE)
+  head -50 | while read -r f; do printf 'image\t%s\n' "$f"; done""".replace("BASE", BASE)
 # Write private files from exec env, which Sprites doesn't keep: each WISP_FILE_N
 # variable becomes the file at the Nth path, readable only by the sprite user.
 WRITE_SCRIPT = 'umask 077; mkdir -p ~/.wisp; printf "%s" "$WISP_FILE_{n}" > {path}'
-# The serve command runs in the repo with PORT set. A service comes back when the
-# sprite wakes, so the sprite's URL wakes the app with it.
+# The repo's serve command, in its clone, with PORT set. It runs as a service, so it
+# comes back when the sprite starts again, and the sprite's URL reaches its port.
 SERVE_SCRIPT = """cd "$HOME/{folder}" 2>/dev/null || cd ~
 export PORT={port}
 exec bash -c {command} >> ~/.wisp/serve.log 2>&1
 """
-# The evidence command runs in the repo. It writes its screenshots, videos, and
-# reports to EVIDENCE_DIR, and BASE_URL is the project `serve` runs on the sprite.
-EVIDENCE_SCRIPT = """rm -rf ~/.wisp/evidence && mkdir -p ~/.wisp/evidence
-cd "$HOME/{folder}" 2>/dev/null || cd ~
-export EVIDENCE_DIR="$HOME/.wisp/evidence" BASE_URL="http://localhost:{port}" PORT={port}
-bash -c {command} > ~/.wisp/evidence.log 2>&1
-"""
+# Exit 0 when something already answers on the port, so serving never starts twice.
+ANSWERS = "(exec 3<>/dev/tcp/127.0.0.1/{port}) 2>/dev/null"
 HOME_PREFIX = re.compile(r"^/home/[^/]+/")
-TOOL_ARGS = ("command", "file_path", "path", "pattern", "url", "query")
 
 
 def sprite_name(prompt: str) -> str:
@@ -146,8 +141,7 @@ def save_ledger(path: Path, ledger: dict[str, dict]) -> None:
 
 
 def record_of(order: Order) -> dict:
-    return {"task": order.prompt.splitlines()[0][:200], "repo": order.repo, "model": order.model,
-            "serve": order.serve, "evidence": order.evidence}
+    return {"task": order.prompt.splitlines()[0][:200], "repo": order.repo, "model": order.model}
 
 
 def labels_of(record: dict) -> dict[str, str]:
@@ -170,14 +164,16 @@ def parse_log(text: str) -> list[dict]:
 
 
 def tool_text(block: dict) -> str:
-    """`Read /home/sprite/wisp` for one tool call: its name and its main argument."""
+    """`Read /home/sprite/wisp` for one tool call: its name and its main argument. A skill
+    shows its name, and a subagent its type and task."""
     given = block.get("input") or {}
     args = [str(given[name]) for name in TOOL_ARGS if name in given]
     return " · ".join([block.get("name") or "tool", *args])[:160]
 
 
 def blocks_of(entry: dict) -> list[dict]:
-    return (entry.get("message") or {}).get("content") or []
+    content = (entry.get("message") or {}).get("content") or []
+    return content if isinstance(content, list) else []
 
 
 def reply_text(entry: dict) -> str:
@@ -187,13 +183,45 @@ def reply_text(entry: dict) -> str:
     return "\n".join(b["text"] for b in blocks_of(entry) if b.get("type") == "text" and b.get("text"))
 
 
-def assistant_line(entry: dict) -> Line | None:
-    blocks = blocks_of(entry)
+def tool_results(entries: list[dict]) -> dict[str, dict]:
+    """What each tool call returned, by the call's id, from the log's user entries."""
+    return {b.get("tool_use_id"): b for e in entries if e.get("type") == "user"
+            for b in blocks_of(e) if b.get("type") == "tool_result"}
+
+
+def result_text(result: dict) -> str:
+    content = result.get("content")
+    if isinstance(content, list):
+        return "\n".join(str(b.get("text", "")) for b in content if isinstance(b, dict))
+    return str(content or "")
+
+
+def tool_block(block: dict, result: dict | None) -> str:
+    """`⚙ Bash · npm test`, and with its result, that output indented and cut short."""
+    head = f"⚙ {tool_text(block)}"
+    if not result:
+        return head
+    lines = result_text(result).splitlines()
+    mark = "  ✗ " if result.get("is_error") else "  │ "
+    shown = [mark + line[:RESULT_WIDTH] for line in lines[:RESULT_LINES]]
+    if len(lines) > RESULT_LINES:
+        shown.append(f"  … {len(lines) - RESULT_LINES} more lines")
+    return "\n".join([head, *shown])
+
+
+def assistant_line(entry: dict, results: dict[str, dict] | None = None) -> Line | None:
+    """An assistant entry: its text, one line per tool call, and with results, their output."""
+    results = results or {}
     text = reply_text(entry)
-    tools = [f"⚙ {tool_text(b)}" for b in blocks if b.get("type") == "tool_use"]
+    tools = [tool_block(b, results.get(b.get("id"))) for b in blocks_of(entry)
+             if b.get("type") == "tool_use"]
     if not (text or tools):
         return None
     return Line("response" if text else "tool", "\n".join(filter(None, [text, *tools])))
+
+
+def prompt_line(entry: dict) -> Line:
+    return Line("steer" if entry.get("steer") else "prompt", entry.get("text", ""))
 
 
 def failed_result(entry: dict) -> Line | None:
@@ -206,14 +234,23 @@ def failed_end(entry: dict) -> Line | None:
     return Line("error", f"Claude exited with {entry['exit']}") if entry.get("exit") else None
 
 
-LINES = {"wisp.prompt": lambda entry: Line("prompt", entry.get("text", "")),
-         "assistant": assistant_line, "result": failed_result, "wisp.end": failed_end}
+LINES = {"wisp.prompt": prompt_line, "result": failed_result, "wisp.end": failed_end}
 
 
-def to_line(entry: dict) -> Line | None:
+def to_line(entry: dict, results: dict[str, dict] | None = None) -> Line | None:
     """One log entry as a transcript line, or None for what the transcript skips."""
+    if entry.get("type") == "assistant":
+        return assistant_line(entry, results)
     handler = LINES.get(entry.get("type"))
     return handler(entry) if handler else None
+
+
+def transcript(entries: list[dict], outputs: bool = False) -> list[tuple[str, Line]]:
+    """The whole transcript, oldest first, each line keyed by its place in the log. With
+    outputs, each tool call carries what it returned (agent.log)."""
+    results = tool_results(entries) if outputs else None
+    return [(f"e{n}", line) for n, entry in enumerate(entries)
+            if (line := to_line(entry, results))]
 
 
 def when(text: str | None) -> datetime | None:
@@ -240,11 +277,6 @@ def to_results(entries: list[dict]) -> list[Result]:
     return found[::-1]
 
 
-def stream_error(messages) -> str:
-    """The first error in a checkpoint or restore stream, or "" when it went through."""
-    return next((str(m.error or m.data) for m in messages if m.error or m.type == "error"), "")
-
-
 def env_file(env: dict[str, str]) -> str:
     """`export KEY='value'` lines for a turn to source."""
     return "".join(f"export {key}={shlex.quote(value)}\n" for key, value in env.items() if value)
@@ -254,27 +286,37 @@ def prompts_in(entries: list[dict]) -> int:
     return sum(1 for e in entries if e.get("type") == "wisp.prompt")
 
 
-def prompt_entry(text: str) -> str:
-    return json.dumps({"type": "wisp.prompt", "text": text, "at": datetime.now(UTC).isoformat()})
+def prompt_entry(text: str, steer: bool = False) -> str:
+    entry = {"type": "wisp.prompt", "text": text, "at": datetime.now(UTC).isoformat()}
+    return json.dumps({**entry, "steer": True} if steer else entry)
+
+
+@dataclass(frozen=True)
+class Account:
+    """Where the sprites live, and who can open their URLs."""
+
+    org: str = ""  # the Fly.io organization's slug
+    public_url: bool = False  # anyone with the link can open an agent's app, for UAT
 
 
 class Sprites:
+    ledger_path: Path = LEDGER_PATH  # what Wisp knows about each agent; tests point it elsewhere
+
     def __init__(self, client: SpritesClient, env: dict[str, str] | None = None,
-                 identity: GitIdentity | None = None, ledger_path: Path = LEDGER_PATH,
-                 public_url: bool = False):
+                 identity: GitIdentity | None = None, account: Account = Account()):
         """`env` goes to every turn and to setup: the Claude token and any extras."""
         self.client = client
         self.env = env or {}
         self.identity = identity  # set on every sprite before an agent starts
-        self.ledger_path = ledger_path
-        self.public_url = public_url  # anyone with the link can open an agent's app, for UAT
+        self.account = account
         self.working: set[str] = set()  # sprites whose agent was working at the last look
 
     @classmethod
-    def connect(cls, token: str, base_url: str | None, env: dict[str, str],
-                identity: GitIdentity | None = None, public_url: bool = False) -> "Sprites":
-        client = SpritesClient(token=token, base_url=base_url or DEFAULT_URL)
-        return cls(client, env, identity, public_url=public_url)
+    def connect(cls, account: Account, fly_token: str, env: dict[str, str],
+                identity: GitIdentity | None = None) -> "Sprites":
+        """A client on your Fly.io login: the fly token is traded for a Sprites token."""
+        client = SpritesClient(token=SpritesClient.create_token(fly_token, account.org))
+        return cls(client, env, identity, account)
 
     # Sprites
 
@@ -307,18 +349,18 @@ class Sprites:
             save_ledger(self.ledger_path, ledger)
 
     def desktop_url(self, name: str) -> str | None:
-        """The sprite's URL, where whatever the agent serves on port 8080 shows up."""
+        """The sprite's URL."""
         return self.client.get_sprite(name).url
 
-    @staticmethod
-    def shell(name: str) -> list[str]:
-        """A shell on the sprite, through the sprite CLI and its own login."""
-        return ["sprite", "console", "-s", name]
+    def shell(self, name: str) -> list[str]:
+        """A console on the sprite, through `fly sprites` and your Fly.io login."""
+        org = self.account.org
+        return ["fly", "sprites", "console", "-s", name, *(["-o", org] if org else [])]
 
     # Agents: Claude Code, one per sprite, one turn at a time
 
     def agent_of(self, box: Box) -> Agent:
-        """The sprite's agent. Its log is read only while the sprite is up.
+        """The sprite's agent. Its log is read only while the sprite is running.
 
         Sprites sometimes reports a working sprite as cold for one look, mid-turn (seen
         live). So a sprite that was working at the last look stays working for one more.
@@ -327,7 +369,7 @@ class Sprites:
         agent = Agent(box.id, "claude", labels.get("wisp/model") or None, running=False,
                       preview=labels.get("wisp/task", ""))
         if not box.live:
-            # ponytail: one-look grace for a status blip; a real sleep shows on the next look.
+            # ponytail: one-look grace for a status blip; a real stop shows on the next look.
             was_working = box.id in self.working
             self.working.discard(box.id)
             return replace(agent, running=was_working)
@@ -336,72 +378,53 @@ class Sprites:
         (self.working.add if running else self.working.discard)(box.id)
         return replace(agent, running=running, prompts=prompts_in(entries))
 
-    def events(self, name: str, agent_id: str | None = None) -> list[Line]:
-        return [line for e in self._log(name) if (line := to_line(e))]
+    def events(self, name: str, agent_id: str | None = None,
+               outputs: bool = False) -> list[tuple[str, Line]]:
+        """The agent's whole transcript, oldest first, each line keyed by its log entry."""
+        return transcript(self._log(name), outputs)
+
+    def follow(self, name: str, agent_id: str | None = None, outputs: bool = False):
+        """The transcript as it happens: (key, line, keys it replaces), while the turn runs.
+
+        Sprites has no event stream, so this reads the log again every FOLLOW_SECONDS and
+        yields what's new or changed. It ends one read after the turn does.
+        """
+        seen: dict[str, Line] = {}
+        while True:
+            running = self._service_status(name) in WORKING
+            for key, line in self.events(name, agent_id, outputs):
+                if seen.get(key) != line:
+                    seen[key] = line
+                    yield key, line, ()
+            if not running:
+                return
+            time.sleep(FOLLOW_SECONDS)
 
     def results(self, name: str, agent_id: str | None = None) -> list[Result]:
         return to_results(self._log(name))
 
-    def run_log(self, name: str) -> str:
-        """Setup output and Claude's stderr, newest last."""
-        return self._read(name, RUN_LOG)
-
-    def serve_log(self, name: str) -> str:
-        """What the served project printed, newest last."""
-        return self._read(name, SERVE_LOG)
-
-    def evidence_log(self, name: str) -> str:
-        """What the last evidence run printed."""
-        return self._read(name, EVIDENCE_LOG)
-
-    def evidence(self, name: str, command: str) -> int:
-        """Run the evidence command in the repo, and return its exit code.
-
-        Each run replaces the last run's evidence. A failing suite still leaves its
-        screenshots and reports, so a nonzero exit code is a result, not an error.
-        """
-        script = EVIDENCE_SCRIPT.format(folder=self._repo_folder(name), port=APP_PORT,
-                                        command=shlex.quote(command))
-        result = self.client.sprite(name).run("bash", "-lc", script, capture_output=True,
-                                              timeout=EVIDENCE_TIMEOUT_SECONDS, env=self.env)
-        return result.returncode
-
-    def _repo_folder(self, name: str) -> str:
-        repo = load_ledger(self.ledger_path).get(name, {}).get("repo", "")
-        return repo.split("/")[-1] if repo else ""
-
-    def serve(self, name: str, command: str) -> None:
-        """Run the project for UAT: the command, in the repo, as a service on port 8080.
-
-        Serving again restarts it with the newest command.
-        """
-        script = SERVE_SCRIPT.format(folder=self._repo_folder(name), port=APP_PORT,
-                                     command=shlex.quote(command))
-        self._write(name, {"~/.wisp/serve.sh": script})
-        sprite = self.client.sprite(name)
-        if any(s.name == APP for s in sprite.list_services()):
-            sprite.delete_service(APP)
-        sprite.create_service(APP, "bash", ["-l", f"{HOME}/.wisp/serve.sh"], http_port=APP_PORT)
-        sprite.start_service(APP)
+    def sprite_log(self, name: str) -> str:
+        """The sprite's own side of things: setup output, Claude's stderr, and serve output."""
+        run, served = self._read(name, RUN_LOG), self._read(name, SERVE_LOG)
+        return f"setup and stderr\n{run}\nserve\n{served}"
 
     def start_agent(self, order: Order) -> tuple[str, str]:
         """A new agent with its own new sprite: this task, repo, and model.
 
-        Creates the sprite, sets the git identity, clones the repo, runs the order's setup script there, and starts the first turn. Returns
-        the sprite name twice: the agent and its sprite share it.
+        Creates the sprite, sets the git identity, clones the repo, runs the repo's setup
+        command in the clone, and starts the first turn. Returns the sprite name twice:
+        the agent and its sprite share it.
         """
         name = sprite_name(order.prompt)
         self.client.create_sprite(name, labels=[LABEL], wait_for_capacity=True)
-        if self.public_url:
+        if self.account.public_url:
             self.client.update_url_settings(name, URLSettings(auth="public"))
         ledger = load_ledger(self.ledger_path)
         ledger[name] = record_of(order)
         save_ledger(self.ledger_path, ledger)
-        if order.setup:
-            self._write(name, {"~/.wisp/setup.sh": order.setup})
         if script := self._setup_script(order):
             self._setup(name, script)
-        self._turn(name, order.task(), resume=False)
+        self._turn(name, order.task())
         return name, name
 
     def prompt(self, name: str, agent: Agent, text: str) -> None:
@@ -411,19 +434,17 @@ class Sprites:
     def steer(self, name: str, agent_id: str, text: str) -> None:
         """Sprites can't add to a running turn, so stop it and start one with the steer."""
         self.interrupt(name, agent_id)
-        self._turn(name, text, resume=True)
+        self._turn(name, text, resume=True, steer=True)
 
     def interrupt(self, name: str, agent_id: str | None = None) -> None:
         self.client.sprite(name).stop_service(SERVICE)
 
-    def _turn(self, name: str, text: str, resume: bool) -> None:
+    def _turn(self, name: str, text: str, resume: bool = False, steer: bool = False) -> None:
         """Run one turn in the agent's repo, with the model the ledger recorded for it."""
         record = load_ledger(self.ledger_path).get(name, {})
-        repo = record.get("repo", "")
         env = {**self.env, "WISP_TURN": secrets.token_hex(6), "WISP_PROMPT": text,
-               "WISP_LINE": prompt_entry(text), "WISP_MODEL": record.get("model", ""),
-               "WISP_DIR": repo.split("/")[-1] if repo else "",
-               "WISP_CONTINUE": "1" if resume else ""}
+               "WISP_LINE": prompt_entry(text, steer), "WISP_MODEL": record.get("model", ""),
+               "WISP_DIR": self._repo_folder(name), "WISP_CONTINUE": "1" if resume else ""}
         self._write(name, {"~/.wisp/turn.env": env_file(env), "~/.wisp/turn.sh": TURN_SCRIPT})
         sprite = self.client.sprite(name)
         if any(s.name == SERVICE for s in sprite.list_services()):
@@ -437,32 +458,37 @@ class Sprites:
         found = next((s for s in services if s.name == SERVICE), None)
         return found.state.status if found and found.state else ""
 
-    # Checkpoints: saved states of one agent's sprite
+    def _repo_folder(self, name: str) -> str:
+        repo = load_ledger(self.ledger_path).get(name, {}).get("repo", "")
+        return repo.split("/")[-1] if repo else ""
 
-    def checkpoints(self, name: str) -> list[Checkpoint]:
-        """Newest first. Sprites lists the live state as "Current"; it isn't a checkpoint."""
-        found = [c for c in self.client.sprite(name).list_checkpoints() if c.id != "Current"]
-        found = sorted(found, key=lambda c: c.create_time.timestamp() if c.create_time else 0,
-                       reverse=True)
-        return [Checkpoint(c.id, c.comment or "", c.create_time) for c in found]
+    # UAT
 
-    def save_checkpoint(self, name: str, comment: str = "") -> None:
-        if error := stream_error(self.client.sprite(name).create_checkpoint(comment)):
-            raise RuntimeError(f"Checkpoint failed: {error}")
+    def serve(self, name: str, command: str, port: int) -> str:
+        """Run the repo's serve command for UAT and return the sprite's URL.
 
-    def restore_checkpoint(self, name: str, checkpoint_id: str) -> None:
-        """Roll the sprite's disk back, the agent's log and Claude's session included."""
-        if error := stream_error(self.client.sprite(name).restore_checkpoint(checkpoint_id)):
-            raise RuntimeError(f"Restore failed: {error}")
+        It runs as a service whose port the URL reaches, so it comes back when the sprite
+        starts again. Nothing new starts if something already answers on the port.
+        """
+        sprite = self.client.sprite(name)
+        if sprite.run("bash", "-c", ANSWERS.format(port=port)).returncode != 0:
+            script = SERVE_SCRIPT.format(folder=self._repo_folder(name), port=port,
+                                         command=shlex.quote(command))
+            self._write(name, {"~/.wisp/serve.sh": script})
+            if any(s.name == APP for s in sprite.list_services()):
+                sprite.delete_service(APP)
+            sprite.create_service(APP, "bash", ["-l", f"{HOME}/.wisp/serve.sh"], http_port=port)
+            sprite.start_service(APP)
+        return self.desktop_url(name) or ""
 
     # Reading the sprite
 
     def artifacts(self, name: str) -> list[Artifact]:
-        """Changed repos and files, evidence, and recent images, found by one shell call."""
+        """Changed repos and files, and recent images, found by one shell call."""
         rows = [line.partition("\t")[::2] for line in self._bash(name, LIST_SCRIPT).splitlines()]
         images = {path for kind, path in rows if kind == "image"}
         return [Artifact(kind, HOME_PREFIX.sub("", path), path) for kind, path in rows
-                if kind in ("diff", "file", "image", "evidence") and path
+                if kind in ("diff", "file", "image") and path
                 and not (kind == "file" and path in images)]  # an image is listed once
 
     def diff(self, name: str, repo: str | None = None) -> str:
@@ -502,15 +528,13 @@ class Sprites:
         self._bash(name, script, "Writing files", env)
 
     def _setup_script(self, order: Order) -> str:
-        """Git credentials, the git identity, the clone, then the order's own setup.
+        """Git credentials, the git identity, the clone, then the repo's setup command.
 
         With a GH_TOKEN, `gh auth setup-git` makes git use it, so the clone and the agent's
         pushes work. Claude is already on the image.
         """
         steps = ["gh auth setup-git"] if "GH_TOKEN" in self.env else []
         steps += [prepared] if (prepared := order.prepare_command(self.identity)) else []
-        where = order.folder if order.repo else "~"
-        steps += [f"cd {where} && bash ~/.wisp/setup.sh"] if order.setup else []
         return " && ".join(steps)
 
     def _setup(self, name: str, script: str) -> None:

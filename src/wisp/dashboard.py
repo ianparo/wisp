@@ -1,251 +1,153 @@
-"""Home, the only screen: three numbers, the inbox, one line per agent, and the
-highlighted agent's panel beside the list.
+"""Home's agent list: two lines per agent, with a status that says who needs you.
 
-Each agent has exactly one sprite, so a line is both. The rules are plain
-functions, so they are easy to test.
+Each agent has exactly one sprite, so a row is both. Enter moves into the agent's
+results. The rules are plain functions, so they are easy to test.
 """
 
 from datetime import UTC, datetime
-from functools import partial
 
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Vertical
 from textual.message import Message
-from textual.widgets import ContentSwitcher, OptionList, Static
+from textual.widgets import OptionList
+from textual.widgets.option_list import Option
 
-from wisp.agent_view import AgentPanel, panel_id
-from wisp.inbox import Item
-from wisp.view import Pick, fill, status
+from wisp.view import Pick
 
-CARDS = 3  # agents working, in inbox, sprites running
-INBOX_LOOKS = {"asks": ("?", "yellow"), "waiting": ("○", "cyan")}
+RESULT_LIMIT = 100
+SCROLLBAR = 2
 
 
-def metrics(fleet: list[Pick], inbox: int = 0) -> list[tuple[str, str]]:
+def agents_title(fleet: list[Pick]) -> str:
+    """`Agents · 2 working · n starts one`."""
     working = sum(1 for p in fleet if p.agent and p.agent.running)
-    return [
-        ("agents working", str(working)),
-        ("in inbox", str(inbox)),
-        ("sprites running", str(sum(1 for p in fleet if p.box.live))),
-    ]
+    return f"Agents · {working} working · n starts one"
 
 
-def inbox_row(item: Item, names: dict[str, str]) -> Text:
-    """`12:00  ? asks  agent-fix  Ship it?`"""
-    mark, color = INBOX_LOOKS.get(item.kind, ("·", "dim"))
-    who = names.get(item.box_id, item.box_id) if item.box_id else ""
-    return Text.assemble((f"{item.at:%H:%M}  " if item.at else "", "dim"),
-                         (f"{mark} {item.kind}", color), (f"  {who}" if who else "", "bold"),
-                         f"  {item.text}")
+def status(pick: Pick, now: datetime) -> Text:
+    """What one agent is doing, most urgent first."""
+    box, agent = pick.box, pick.agent
+    if not agent:
+        return Text("■ no agent", "dim")
+    if agent.running:
+        return Text("● working", "cyan")
+    when = "" if box.live else f", {box.state}"  # warm or cold: reading it starts it
+    if agent.asks:  # its last reply is a question: your turn
+        return Text.assemble(("? needs you", "bold yellow"), (when, "dim"))
+    return Text.assemble(("✓ done", "bold green"), (when, "dim"))
 
 
 def agent_row(pick: Pick, now: datetime) -> Text:
-    """`● working  claude  Fix the flaky test  tacoda/wisp`"""
+    """Two lines: `● working  claude`, then `Fix the flaky test  tacoda/wisp`."""
     agent, labels = pick.agent, pick.box.labels
     harness = (agent.harness if agent else None) or "-"
     task = (agent.preview if agent else "") or labels.get("wisp/task") or pick.box.name
     repo = labels.get("wisp/repo", "")
-    return Text.assemble(status(pick, now), "  ", (harness, "bold"), "  ", task,
+    return Text.assemble(status(pick, now), "  ", (harness, "bold"), "\n", task,
                          (f"  {repo}" if repo else "", "dim"))
 
 
-class InboxList(OptionList):
-    """The inbox on Home. Its keys act on the highlighted item."""
+def fit(text: Text, width: int, lines: int = 1) -> Text:
+    """A row never wraps: it keeps its first lines, each ending in … at the panel's edge."""
+    kept = text.split("\n")[:lines] or [Text("")]
+    for line in kept:
+        line.truncate(max(width, 10), overflow="ellipsis")
+    return Text("\n").join(kept)
 
-    BINDINGS = [Binding("p", "act('prompt')", "Prompt"),
-                Binding("x", "act('dismiss')", "Dismiss")]
 
-    def action_act(self, action: str) -> None:
-        self.post_message(Dashboard.Acted(action))
+def result_rows(pick: Pick) -> list[tuple[Text, str]]:
+    """Every reply the agent wrote, newest first: (row, the whole reply)."""
+    results = sorted(pick.agent.results if pick.agent else (),
+                     key=lambda r: r.at.timestamp() if r.at else 0, reverse=True)
+    return [(Text.assemble((f"{r.at:%H:%M}  " if r.at else "", "dim"), r.text.strip()), r.text)
+            for r in results[:RESULT_LIMIT]]
+
+
+def fill(panel: OptionList, rows: list[Text], empty: str, keep: int | None = None) -> None:
+    """Replace a list's rows, each as many lines as the list's `row_lines` (1 by default),
+    and keep a highlighted row if it still exists."""
+    width = (panel.content_region.width or 200) - SCROLLBAR  # leave room for a scrollbar
+    lines = getattr(panel, "row_lines", 1)
+    panel.clear_options()
+    options = [Option(fit(text, width, lines)) for text in rows]
+    panel.add_options(options or [Option(Text(empty, "dim"), disabled=True)])
+    if keep is not None and keep < len(rows):
+        panel.highlighted = keep
 
 
 class Dashboard(Vertical):
-    """Home: the inbox, the agent list, and the highlighted agent's panel beside it.
+    class Highlighted(Message):
+        """The cursor is on an agent in the agent list."""
 
-    The agent keys live here, so they act on the highlighted agent wherever focus is on
-    Home, except where a widget keeps a key for itself: the inbox, the message bar, the
-    shell. The footer shows only the keys that fit what that agent is doing.
-    """
-
-    BINDINGS = [Binding("p", "run('prompt')", "Prompt"),
-                Binding("s", "run('stop_agent')", "Stop"),
-                Binding("c", "run('shell')", "Console"),
-                Binding("v", "tab('artifacts')", "Artifacts"),
-                Binding("l", "tab('logs')", "Logs"),
-                Binding("u", "run('serve')", "Serve"),
-                Binding("e", "run('evidence')", "Evidence"),
-                Binding("o", "run('desktop')", "Open URL"),
-                Binding("S", "tab('checkpoints')", "Checkpoints"),
-                Binding("right_square_bracket", "run('next_inbox')", "Next in inbox"),
-                Binding("x", "run('close_agent')", "Destroy"),
-                Binding("1", "tab('results')", "Results", show=False),
-                Binding("2", "tab('artifacts')", "Artifacts", show=False),
-                Binding("3", "tab('logs')", "Logs", show=False),
-                Binding("4", "tab('shell')", "Console", show=False),
-                Binding("5", "tab('checkpoints')", "Checkpoints", show=False)]
-    WHEN_WORKING = {"stop_agent"}  # hidden while the agent waits
-
-    class Acted(Message):
-        """A key on the inbox: prompt, dismiss, or open."""
-
-        def __init__(self, action: str):
+        def __init__(self, box_id: str | None):
             super().__init__()
-            self.action = action
+            self.box_id = box_id
 
-    def __init__(self, sprites, **kwargs):
+    class Opened(Message):
+        """Enter on an agent: open its view."""
+
+        def __init__(self, pick: Pick):
+            super().__init__()
+            self.pick = pick
+
+    def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self.sprites = sprites
         self.fleet: list[Pick] = []
-        self.items: list[Item] = []
-        self.inbox_count = 0
 
     def compose(self) -> ComposeResult:
-        with Horizontal(id="metrics"):
-            for index in range(CARDS):
-                yield Static(classes="metric", id=f"metric-{index}")
-        yield InboxList(id="inbox")
-        with Horizontal(id="main"):
-            yield OptionList(id="agents")
-            with ContentSwitcher(id="details", initial="no-agent"):
-                yield Static("No agent highlighted. Press n to start one.", id="no-agent")
+        yield OptionList(id="agents")
 
     def on_mount(self) -> None:
-        self.query_one("#agents").border_title = "Agents · n starts one · Enter goes to its results"
-        inbox = self.query_one("#inbox")
-        inbox.border_title = "Inbox · p prompt · x dismiss · Enter opens"
-        inbox.display = False
-
-    def show_inbox(self, items: list[Item]) -> None:
-        self.items = items
-        self.inbox_count = len(items)
-        panel = self.query_one("#inbox", InboxList)
-        panel.display = bool(items)
-        names = {p.box.id: p.box.name for p in self.fleet}
-        fill(panel, [inbox_row(item, names) for item in items], "",
-             min(panel.highlighted or 0, max(len(items) - 1, 0)))
-        self.show_cards()
-
-    def item(self) -> Item | None:
-        index = self.query_one("#inbox", InboxList).highlighted
-        return self.items[index] if index is not None and index < len(self.items) else None
-
-    def show_cards(self) -> None:
-        for index, (label, value) in enumerate(metrics(self.fleet, self.inbox_count)):
-            card = Text.assemble((value, "bold"), "\n", (label, "dim"))
-            self.query_one(f"#metric-{index}", Static).update(card)
+        self.query_one("#agents").border_title = agents_title([])
+        self.query_one("#agents").row_lines = 2
 
     def show(self, fleet: list[Pick], now: datetime | None = None) -> None:
-        """New data: the agent rows, and every panel already made."""
         now = now or datetime.now(UTC)
-        agents = self.query_one("#agents", OptionList)
-        keep = self.key_at(agents.highlighted)  # from the old fleet, so the cursor stays put
+        panel = self.query_one("#agents", OptionList)
+        keep = self.key_at(panel.highlighted)  # from the old fleet, so the cursor stays put
         self.fleet = fleet
-        self.show_cards()
+        self.query_one("#agents", OptionList).border_title = agents_title(fleet)
         ids = [p.box.id for p in fleet]
-        for panel in self.query(AgentPanel):
-            pick = next((p for p in fleet if panel.id == panel_id(p.box.id)), None)
-            if pick:
-                panel.update(pick)
-            else:  # its sprite is gone
-                panel.close()
-                panel.remove()
-        fill(agents, [agent_row(p, now) for p in fleet], "No agents. Press n to start one.",
+        rows = [agent_row(p, now) for p in fleet]
+        fill(panel, rows, "No agents. Press n to start one.",
              ids.index(keep) if keep in ids else 0)
-        self.show_panel()
 
     def key_at(self, index: int | None) -> str | None:
         return self.fleet[index].box.id if index is not None and index < len(self.fleet) else None
 
-    # The highlighted agent
-
-    def target(self) -> Pick | None:
-        index = self.query_one("#agents", OptionList).highlighted
-        return self.fleet[index] if index is not None and index < len(self.fleet) else None
-
-    def panel(self) -> AgentPanel | None:
-        """The highlighted agent's panel, made the first time it's shown."""
-        pick = self.target()
-        if not pick:
-            return None
-        found = self.query(f"#{panel_id(pick.box.id)}")
-        if found:
-            return found.first(AgentPanel)
-        panel = AgentPanel(pick, self.sprites)
-        self.query_one(ContentSwitcher).mount(panel)
-        return panel
-
-    def show_panel(self) -> None:
-        panel = self.panel()
-        self.query_one(ContentSwitcher).current = panel.id if panel else "no-agent"
-        self.refresh_bindings()  # its keys follow what the agent is doing
-
-    def select(self, box_id: str) -> AgentPanel | None:
-        """Highlight this agent, and show its panel."""
-        ids = [p.box.id for p in self.fleet]
-        if box_id not in ids:
-            return None
-        self.query_one("#agents", OptionList).highlighted = ids.index(box_id)
-        self.show_panel()
-        return self.panel()
-
-    def drop(self, box_id: str) -> None:
-        """Stop a closed agent's shell. Its panel goes once its sprite leaves the list."""
-        for panel in self.query(f"#{panel_id(box_id)}"):
-            panel.close()
-
-    def close(self) -> None:
-        for panel in self.query(AgentPanel):
-            panel.close()
+    def copy_text(self) -> str:
+        return self.key_at(self.query_one("#agents", OptionList).highlighted) or ""
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
-        if event.option_list.id == "agents":
-            self.show_panel()
+        """Only your own cursor moves the details: a refresh refilling a list must not."""
+        if event.option_list.has_focus:
+            self.follow(event.option_list)
+
+    def on_descendant_focus(self, event) -> None:
+        """Moving into a list shows the agent under its cursor."""
+        self.follow(event.widget)
+
+    def follow(self, widget) -> None:
+        """Tell the app which agent is under this list's cursor, if it is one of ours."""
+        if box_id := self.box_under(widget.id):
+            self.post_message(self.Highlighted(box_id))
+
+    def box_under(self, list_id: str | None) -> str | None:
+        if list_id == "agents":
+            return self.highlighted_box()
+        return None
+
+    def highlighted_box(self) -> str | None:
+        return self.key_at(self.query_one("#agents", OptionList).highlighted)
+
+    def select(self, box_id: str) -> None:
+        """Put the agent list's cursor on this agent."""
+        ids = [p.box.id for p in self.fleet]
+        if box_id in ids:
+            self.query_one("#agents", OptionList).highlighted = ids.index(box_id)
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        if event.option_list.id == "inbox":
-            event.stop()
-            self.post_message(self.Acted("open"))
-        elif event.option_list.id == "agents" and (panel := self.panel()):
-            event.stop()
-            panel.focus_results()
-
-    # Keys on the highlighted agent
-
-    def action_run(self, action: str) -> None:
-        getattr(self.app, f"action_{action}")()
-
-    def action_tab(self, tab: str) -> None:
-        if panel := self.panel():
-            panel.show_tab(tab, focus=True)
-
-    def check_action(self, action: str, parameters: tuple) -> bool:
-        if action not in ("run", "tab"):
-            return True
-        pick = self.target()
-        if not pick:
-            return False
-        name, agent = parameters[0], pick.agent
-        if name in self.WHEN_WORKING | {"prompt"} and not agent:
-            return False
-        return agent.running if name in self.WHEN_WORKING else True
-
-    def commands(self) -> list[tuple[str, str, object]]:
-        """The highlighted agent's keys, as palette commands: only the ones that fit."""
-        found = []
-        for binding in self.BINDINGS:
-            name, _, arg = binding.action.partition("(")
-            arg = arg.strip("')")
-            if binding.show and self.check_action(name, (arg,)):
-                go = partial(getattr(self, f"action_{name}"), arg)
-                found.append((binding.description.lower(), f"highlighted agent ({binding.key})", go))
-        return found
-
-    def copy_text(self) -> str:
-        """What the panel shows when it has focus, else the highlighted sprite's name."""
-        panel = self.panel()
-        if panel and panel.has_focus_within:
-            return panel.copy_text()
-        pick = self.target()
-        return pick.box.id if pick else ""
+        event.stop()
+        if event.option_index < len(self.fleet):
+            self.post_message(self.Opened(self.fleet[event.option_index]))

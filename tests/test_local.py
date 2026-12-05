@@ -26,3 +26,12 @@ def test_list_repos_asks_gh_per_owner_as_the_chosen_user(monkeypatch):
         "parento/a", "parento/b", "tacoda/a", "tacoda/b"]
     assert calls[0][0][:4] == ["gh", "auth", "token", "--user"]
     assert {token for _, token in calls[1:]} == {"tok"}
+
+
+def test_an_org_name_or_slug_becomes_its_slug(monkeypatch):
+    out = '{"dev-parento": "Dev Parento", "personal": "Ian Johnson"}'
+    monkeypatch.setattr(local.subprocess, "run",
+                        lambda command, **kwargs: SimpleNamespace(stdout=out, returncode=0))
+    assert local.org_slug("Dev Parento") == "dev-parento"
+    assert local.org_slug("dev-parento") == "dev-parento"
+    assert local.org_slug("unknown") == "unknown"

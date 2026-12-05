@@ -1,21 +1,22 @@
 import json
 import shlex
-from datetime import UTC, datetime
 from subprocess import CompletedProcess
 from types import SimpleNamespace
 
 import pytest
 
-from wisp.core import Agent, Box, Checkpoint, GitIdentity, Line, Order
+from wisp.core import Agent, Box, GitIdentity, Line, Order
 from wisp.sprites import (
     LABEL,
     SERVICE,
     TURN_SCRIPT,
+    Account,
     Sprites,
     load_ledger,
     parse_log,
     sprite_name,
     to_results,
+    transcript,
 )
 
 LOG = "\n".join(json.dumps(e) for e in [
@@ -25,7 +26,12 @@ LOG = "\n".join(json.dumps(e) for e in [
         {"type": "text", "text": "I read the repo."},
         {"type": "tool_use", "name": "Bash", "input": {"command": "pytest"}}]}},
     {"type": "assistant", "message": {"content": [
-        {"type": "tool_use", "name": "Read", "input": {"file_path": "/home/sprite/wisp/app.py"}}]}},
+        {"type": "tool_use", "id": "t2", "name": "Read",
+         "input": {"file_path": "/home/sprite/wisp/app.py"}}]}},
+    {"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "t2", "content": "print('hi')"}]}},
+    {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "t3", "name": "Skill", "input": {"skill": "nw-deliver"}}]}},
     {"type": "assistant", "message": {"content": [{"type": "text", "text": "Ship it?"}]}},
     {"type": "result", "subtype": "success", "is_error": False, "result": "Ship it?"},
     {"type": "wisp.end", "at": "2026-12-05T12:05:00+00:00", "exit": 0},
@@ -41,23 +47,11 @@ class FakeSprite:
         script = args[-1]
         if "log.jsonl" in script:
             return CompletedProcess(args, 0, self.owner.log.encode(), b"")
+        if "/dev/tcp" in script:  # is something answering on the port?
+            return CompletedProcess(args, 0 if self.owner.answers else 1, b"", b"")
         if args[0] == "cat":
             return CompletedProcess(args, 0, b"print('hi')", b"")
         return CompletedProcess(args, self.owner.exit_code, self.owner.stdout.encode(), b"boom")
-
-    def list_checkpoints(self):
-        return [SimpleNamespace(id="Current", comment="", create_time=None),
-                SimpleNamespace(id="v1", comment="", create_time=datetime(2026, 12, 5, 9, tzinfo=UTC)),
-                SimpleNamespace(id="v2", comment="tests pass",
-                                create_time=datetime(2026, 12, 5, 11, tzinfo=UTC))]
-
-    def create_checkpoint(self, comment=""):
-        self.owner.calls.append(("create_checkpoint", self.name, comment))
-        return iter(self.owner.stream)
-
-    def restore_checkpoint(self, checkpoint_id):
-        self.owner.calls.append(("restore_checkpoint", self.name, checkpoint_id))
-        return iter(self.owner.stream)
 
     def list_services(self):
         status = self.owner.status
@@ -70,8 +64,8 @@ class FakeSprite:
 class FakeClient:
     def __init__(self, status="running"):
         self.calls, self.log, self.stdout, self.exit_code = [], LOG, "", 0
-        self.stream = [SimpleNamespace(type="info", data="done", error=None)]
         self.pages = []
+        self.answers = True  # something already answers on a served port
         self.status = status  # the agent service's status, or "" for no service
 
     def list_sprites(self, options):
@@ -112,8 +106,15 @@ def sprites(client, tmp_path):
     ledger = tmp_path / "agents.json"
     ledger.write_text(json.dumps({"wisp-a": {"task": "fix tests", "repo": "tacoda/wisp",
                                              "model": "opus"}}))
-    return Sprites(client, env={"CLAUDE_CODE_OAUTH_TOKEN": "tok"},
-                   identity=GitIdentity("Ian", "ian@example.com"), ledger_path=ledger)
+    found = Sprites(client, env={"CLAUDE_CODE_OAUTH_TOKEN": "tok"},
+                    identity=GitIdentity("Ian", "ian@example.com"))
+    found.ledger_path = ledger
+    return found
+
+
+def with_ledger(found, tmp_path):
+    found.ledger_path = tmp_path / "a.json"
+    return found
 
 
 def services(client, verb):
@@ -165,19 +166,6 @@ def test_results_are_replies_with_text_newest_first():
     results = to_results(parse_log(LOG))
     assert [r.text for r in results] == ["Ship it?", "I read the repo."]
     assert results[0].at.hour == 12 and results[0].at.minute == 5
-
-
-def test_events_show_prompts_replies_and_tool_calls(sprites):
-    lines = sprites.events("wisp-a")
-    assert lines[0] == Line("prompt", "fix tests")
-    assert lines[1] == Line("response", "I read the repo.\n⚙ Bash · pytest")
-    assert lines[2] == Line("tool", "⚙ Read · /home/sprite/wisp/app.py")
-    assert lines[-1] == Line("response", "Ship it?")
-
-
-def test_a_failed_turn_shows_as_an_error(sprites, client):
-    client.log = json.dumps({"type": "wisp.end", "at": "2026-12-05T12:00:00Z", "exit": 1})
-    assert sprites.events("wisp-a") == [Line("error", "Claude exited with 1")]
 
 
 def test_start_agent_makes_a_sprite_sets_it_up_and_starts_the_first_turn(sprites, client):
@@ -241,35 +229,10 @@ def test_artifacts_drop_the_home_folder_from_titles(sprites, client):
                                                   ("image", "wisp/shot.png")]
 
 
-def test_read_text_and_shell_and_url(sprites):
-    assert sprites.read_text("wisp-a", "/home/sprite/wisp/app.py") == "print('hi')"
-    assert sprites.shell("wisp-a") == ["sprite", "console", "-s", "wisp-a"]
-    assert sprites.desktop_url("wisp-a") == "https://wisp-a.sprites.app"
-
-
 def test_sprite_names_are_unique_and_short():
     name = sprite_name("Fix the flaky test in the payments module please")
     assert name.startswith("wisp-fix-the-flaky-test-") and len(name) <= 55
     assert sprite_name("x") != sprite_name("x")
-
-
-def test_checkpoints_list_newest_first(sprites):
-    assert [c.id for c in sprites.checkpoints("wisp-a")] == ["v2", "v1"]
-    assert sprites.checkpoints("wisp-a")[0] == Checkpoint(
-        "v2", "tests pass", datetime(2026, 12, 5, 11, tzinfo=UTC))
-
-
-def test_save_and_restore_a_checkpoint(sprites, client):
-    sprites.save_checkpoint("wisp-a", "before refactor")
-    sprites.restore_checkpoint("wisp-a", "v1")
-    assert ("create_checkpoint", "wisp-a", "before refactor") in client.calls
-    assert ("restore_checkpoint", "wisp-a", "v1") in client.calls
-
-
-def test_an_error_in_the_stream_fails_the_restore(sprites, client):
-    client.stream = [SimpleNamespace(type="error", data=None, error="disk busy")]
-    with pytest.raises(RuntimeError, match="Restore failed: disk busy"):
-        sprites.restore_checkpoint("wisp-a", "v1")
 
 
 def test_no_secret_or_prompt_goes_into_the_service_env(sprites, client):
@@ -286,23 +249,17 @@ def test_the_turn_reads_its_env_file_once_and_a_restart_stops():
     assert TURN_SCRIPT.startswith("cd ~\nif [ ! -e ~/.wisp/turn.env ]; then sprite-env services stop")
 
 
-def test_the_order_setup_script_runs_in_the_repo_after_the_clone(sprites, client):
-    sprites.start_agent(Order("go", repo="tacoda/wisp", setup="npm ci\n"))
-    assert script_run(client, "setup.sh")[3]["WISP_FILE_0"] == "npm ci\n"
-    setup = script_run(client, "gh repo clone")[2][-1]
-    assert setup.index("gh repo clone") < setup.index("cd ~/wisp && bash ~/.wisp/setup.sh")
-
-
 def test_a_public_url_is_set_only_when_asked(client, tmp_path):
-    Sprites(client, ledger_path=tmp_path / "a.json").start_agent(Order("go"))
+    with_ledger(Sprites(client), tmp_path).start_agent(Order("go"))
     assert not services(client, "update_url_settings")
-    Sprites(client, ledger_path=tmp_path / "a.json", public_url=True).start_agent(Order("go"))
+    with_ledger(Sprites(client, account=Account(public_url=True)), tmp_path).start_agent(
+        Order("go"))
     assert services(client, "update_url_settings")[0][2] == "public"
 
 
 def test_a_github_token_sets_up_git_before_the_clone(client, tmp_path):
-    with_token = Sprites(client, env={"GH_TOKEN": "gho", "CLAUDE_CODE_OAUTH_TOKEN": "t"},
-                         ledger_path=tmp_path / "a.json")
+    with_token = with_ledger(
+        Sprites(client, env={"GH_TOKEN": "gho", "CLAUDE_CODE_OAUTH_TOKEN": "t"}), tmp_path)
     with_token.start_agent(Order("go", repo="tacoda/wisp"))
     setup = script_run(client, "gh repo clone")[2][-1]
     assert setup.index("gh auth setup-git") < setup.index("gh repo clone")
@@ -313,36 +270,69 @@ def test_no_github_token_skips_git_setup(sprites, client):
     assert "setup-git" not in script_run(client, "gh repo clone")[2][-1]
 
 
-def test_serve_runs_the_command_in_the_repo_on_port_8080(sprites, client):
-    sprites.serve("wisp-a", "npm run dev -- --host 0.0.0.0")
+def test_events_show_prompts_replies_and_tool_calls_keyed_by_log_entry(sprites):
+    lines = dict(sprites.events("wisp-a"))
+    assert lines["e0"] == Line("prompt", "fix tests")
+    assert lines["e2"] == Line("response", "I read the repo.\n⚙ Bash · pytest")
+    assert lines["e3"] == Line("tool", "⚙ Read · /home/sprite/wisp/app.py")
+    assert lines["e5"] == Line("tool", "⚙ Skill · nw-deliver")  # a skill shows its name
+    assert lines["e6"] == Line("response", "Ship it?")
+
+
+def test_with_outputs_each_tool_call_carries_what_it_returned():
+    lines = dict(transcript(parse_log(LOG), outputs=True))
+    assert lines["e3"] == Line("tool", "⚙ Read · /home/sprite/wisp/app.py\n  │ print('hi')")
+
+
+def test_a_failed_turn_shows_as_an_error(sprites, client):
+    client.log = json.dumps({"type": "wisp.end", "at": "2026-12-05T12:00:00Z", "exit": 1})
+    assert sprites.events("wisp-a") == [("e0", Line("error", "Claude exited with 1"))]
+
+
+def test_a_steer_shows_as_a_steer_in_the_transcript(client):
+    client.log = json.dumps({"type": "wisp.prompt", "text": "this way", "steer": True})
+    assert transcript(parse_log(client.log)) == [("e0", Line("steer", "this way"))]
+
+
+def test_follow_yields_what_is_new_until_the_turn_ends(sprites, client, monkeypatch):
+    monkeypatch.setattr("wisp.sprites.time.sleep", lambda seconds: setattr(client, "status", ""))
+    followed = list(sprites.follow("wisp-a"))
+    assert [key for key, _, _ in followed] == ["e0", "e2", "e3", "e5", "e6"]
+    assert all(replaces == () for _, _, replaces in followed)  # a second read adds nothing
+
+
+def test_shell_and_url(sprites):
+    assert sprites.read_text("wisp-a", "/home/sprite/wisp/app.py") == "print('hi')"
+    assert sprites.shell("wisp-a") == ["fly", "sprites", "console", "-s", "wisp-a"]
+    sprites.account = Account(org="dev-parento")
+    assert sprites.shell("wisp-a")[-2:] == ["-o", "dev-parento"]
+    assert sprites.desktop_url("wisp-a") == "https://wisp-a.sprites.app"
+
+
+def test_setup_installs_your_tools_then_clones_then_runs_the_repos_setup(sprites, client):
+    sprites.start_agent(Order("go", repo="tacoda/wisp", setup="make setup",
+                              tools="claude plugin install caveman@tacoda"))
+    setup = script_run(client, "gh repo clone")[2][-1]
+    order = ["claude plugin install caveman@tacoda", "gh repo clone", "make setup"]
+    assert [setup.index(step) for step in order] == sorted(setup.index(step) for step in order)
+    assert "cd ~/wisp && (set -e\nmake setup\n)" in setup
+
+
+def test_serve_runs_the_repos_command_as_a_service_on_its_port(sprites, client):
+    client.answers = False  # nothing answers on the port yet
+    url = sprites.serve("wisp-a", "make serve", 8000)
     script = script_run(client, "serve.sh")[3]["WISP_FILE_0"]
-    assert 'cd "$HOME/wisp"' in script and "export PORT=8080" in script
-    assert "exec bash -c 'npm run dev -- --host 0.0.0.0' >> ~/.wisp/serve.log" in script
+    assert 'cd "$HOME/wisp"' in script and "export PORT=8000" in script
+    assert "exec bash -c 'make serve' >> ~/.wisp/serve.log" in script
     [created] = services(client, "create_service")
     assert created[2] == ("wisp-app", "bash", ["-l", "/home/sprite/.wisp/serve.sh"])
-    assert created[3] == {"http_port": 8080}
-    assert services(client, "start_service")
+    assert created[3] == {"http_port": 8000} and url == "https://wisp-a.sprites.app"
 
 
-def test_the_ledger_keeps_each_agents_serve_command(sprites):
-    name, _ = sprites.start_agent(Order("go", serve="bin/dev"))
-    assert load_ledger(sprites.ledger_path)[name]["serve"] == "bin/dev"
+def test_serve_starts_nothing_when_the_port_already_answers(sprites, client):
+    assert sprites.serve("wisp-a", "make serve", 8000) == "https://wisp-a.sprites.app"
+    assert not services(client, "create_service")
 
 
-def test_evidence_runs_in_the_repo_against_the_served_app(sprites, client):
-    client.exit_code = 1  # a failing suite still leaves its evidence
-    assert sprites.evidence("wisp-a", "npx playwright test") == 1
-    [run] = [c for c in services(client, "run") if "EVIDENCE_DIR" in c[2][-1]]
-    script = run[2][-1]
-    assert script.startswith("rm -rf ~/.wisp/evidence && mkdir -p ~/.wisp/evidence")
-    assert 'cd "$HOME/wisp"' in script and 'BASE_URL="http://localhost:8080"' in script
-    assert "bash -c 'npx playwright test' > ~/.wisp/evidence.log" in script
-    assert run[3] == {"CLAUDE_CODE_OAUTH_TOKEN": "tok"}
-
-
-def test_evidence_files_are_listed_as_evidence(sprites, client):
-    client.stdout = ("evidence\t/home/sprite/.wisp/evidence/home.png\n"
-                     "image\t/tmp/shot.png\n")
-    found = sprites.artifacts("wisp-a")
-    assert [(a.kind, a.title) for a in found] == [("evidence", ".wisp/evidence/home.png"),
-                                                  ("image", "/tmp/shot.png")]
+def test_sprite_log_holds_setup_stderr_and_serve_output(sprites):
+    assert sprites.sprite_log("wisp-a").startswith("setup and stderr\n")

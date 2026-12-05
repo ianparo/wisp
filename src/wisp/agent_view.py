@@ -1,10 +1,9 @@
-"""An agent's details, as a panel on Home: results, artifacts, logs, a shell, checkpoints.
+"""The highlighted agent's details, beside the agent list on Home.
 
-Home keeps one panel per agent, made the first time you highlight it, so its shell
-keeps running while you look at another agent. The keys that act on the agent live
-on the dashboard, so they work wherever the agent list or this panel has focus. A
-sleeping sprite wakes by itself when something reads it (messaging, the shell,
-artifacts, logs, checkpoints).
+Results, the transcript, artifacts, and a console on its sprite. The details
+follow the list's cursor. Each agent keeps its own console while you move around,
+so a console you opened is still there when you come back. Anything that reads
+the sprite (the transcript, artifacts, the console) starts it if it's cold.
 """
 
 from datetime import UTC, datetime
@@ -12,19 +11,20 @@ from datetime import UTC, datetime
 from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
-from textual.binding import Binding
 from textual.containers import Vertical
 from textual.widgets import OptionList, RichLog, Static, TabbedContent, TabPane
+from textual.worker import get_current_worker
 
 from wisp.artifacts_pane import ArtifactsPane
-from wisp.checkpoints_view import CheckpointsPane
 from wisp.console import Console
-from wisp.core import error_text
-from wisp.message_bar import MessageBar, ResultScreen
+from wisp.core import Line, error_text
+from wisp.dashboard import fill, result_rows, status
+from wisp.dialogs import ResultScreen
 from wisp.sprites import Sprites
-from wisp.view import Pick, fill, render_line, result_rows, status
+from wisp.view import Pick, render_line
 
-SHELL_HINT = "Press c for this sprite's console. ctrl+] leaves it; it keeps running."
+SHELL_HINT = "Press c for a console on this agent's sprite. ctrl+] leaves it; it keeps running."
+NO_AGENT = "Start an agent with n, or select one in Agents."
 
 
 def info(pick: Pick) -> Text:
@@ -36,159 +36,172 @@ def info(pick: Pick) -> Text:
                          (f"{model}  {repo}  sprite {box.name} ({box.state})", "dim"))
 
 
-def panel_id(box_id: str) -> str:
-    return f"agent-{box_id}"
+def task_of(pick: Pick) -> str:
+    agent = pick.agent
+    return pick.box.labels.get("wisp/task") or (agent.preview if agent else "") or pick.box.name
 
 
-class AgentPanel(Vertical):
-    DEFAULT_CSS = """
-    AgentPanel { height: 1fr; }
-    AgentPanel #agent-info { height: 1; padding: 0 1; }
-    AgentPanel TabbedContent { height: 1fr; }
-    AgentPanel OptionList { height: 1fr; border: none; }
+class SessionView(RichLog):
+    """An agent's session, loaded whole, then followed while its sprite runs.
+
+    It shows what the agent did: its text and one line per tool call. A sprite that
+    isn't running is followed for nothing, so this never starts one.
     """
-    BINDINGS = [Binding("escape", "back", "Agents")]
 
-    def __init__(self, pick: Pick, sprites: Sprites):
-        super().__init__(id=panel_id(pick.box.id))
-        self.target, self.sprites = pick, sprites
+    def __init__(self, sprites: Sprites, outputs: bool = False, **kwargs):
+        super().__init__(wrap=True, **kwargs)
+        self.sprites, self.outputs = sprites, outputs
+        self.entries: dict[str, Line] = {}  # keyed by event, or by message while it streams
+        self.box: str | None = None  # the sprite this view is following
+
+    @property
+    def text(self) -> str:
+        return "\n".join(line.text for line in self.entries.values())
+
+    def reset(self, box: str | None) -> None:
+        self.box = box
+        self.show({})
+
+    @work(thread=True, exclusive=True, group="session")
+    def load(self, pick: Pick) -> None:
+        if not pick.agent:
+            return
+        box, agent = pick.box.id, pick.agent.id
+        try:
+            history = dict(self.sprites.events(box, agent, self.outputs))
+        except Exception as error:  # noqa: BLE001 - shown, not raised
+            history = {"error": Line("error", error_text(error))}
+        self.app.call_from_thread(self.show, history)
+        if pick.box.live:
+            self.stream(box, agent)
+
+    def stream(self, box: str, agent: str) -> None:
+        worker = get_current_worker()
+        for key, line, replaces in self.sprites.follow(box, agent, self.outputs):
+            if worker.is_cancelled:
+                return
+            if self.box != box:
+                return  # the cursor moved on; the next read of the log brings us here
+            self.app.call_from_thread(self.add, key, line, replaces)
+
+    def add(self, key: str, line: Line, replaces: tuple[str, ...]) -> None:
+        for old in replaces:
+            self.entries.pop(old, None)
+        self.entries[key] = line
+        self.show(self.entries)
+
+    def show(self, entries: dict[str, Line]) -> None:
+        # ponytail: redraws the whole log per change; append-only redraw if long sessions lag
+        self.entries = dict(entries)
+        self.clear()
+        for line in self.entries.values():
+            self.write(render_line(line))
+
+
+class AgentDetails(Vertical):
+    def __init__(self, sprites: Sprites, **kwargs):
+        super().__init__(**kwargs)
+        self.sprites = sprites
+        self.target: Pick | None = None
+        self.consoles: dict[str, Console] = {}  # sprite name -> its console, kept while away
         self.replies: list[str] = []
-        self.log_text = ""  # the Logs tab as plain text, for copying
-        self.ready = False  # its tabs exist; calls made before then wait in `waiting`
-        self.waiting: list = []
 
     def compose(self) -> ComposeResult:
-        yield Static(id="agent-info")
+        yield Static(NO_AGENT, id="agent-info")
         with TabbedContent(id="tabs"):
             with TabPane("Results", id="results"):
                 yield OptionList(id="result-list")
+            with TabPane("Transcript", id="transcript"):
+                yield SessionView(self.sprites, id="transcript-view")
             with TabPane("Artifacts", id="artifacts"):
-                yield ArtifactsPane(self.target.box, self.sprites, self.agents())
-            with TabPane("Logs", id="logs"):
-                yield RichLog(id="log-view", wrap=True)
+                yield ArtifactsPane(None, self.sprites, [])
             with TabPane("Console", id="shell"):
                 yield Static(SHELL_HINT, id="shell-hint")
-            with TabPane("Checkpoints", id="checkpoints"):
-                yield CheckpointsPane(self.target.box.id)
-        yield MessageBar(self.sprites)
 
-    def agents(self) -> list:
-        return [self.target.agent] if self.target.agent else []
-
-    def on_mount(self) -> None:
-        self.update(self.target)
-        self.call_after_refresh(self.become_ready)
-
-    def become_ready(self) -> None:
-        self.ready = True
-        for call in self.waiting:
-            call()
-        self.waiting.clear()
-
-    def when_ready(self, call) -> None:
-        """Run now, or once the tabs exist: a panel made a moment ago has none yet."""
-        if self.ready:
-            call()
+    def show(self, pick: Pick | None) -> None:
+        """Follow the list: a new agent resets what belongs to the last one."""
+        before = self.target.box.id if self.target else None
+        if pick is None or pick.box.id != before:
+            self.target = pick
+            self.switched()
+        self.query_one("#tabs").display = pick is not None  # nothing to show until one is picked
+        if pick:
+            self.update(pick)
         else:
-            self.waiting.append(call)
+            self.query_one("#agent-info", Static).update(NO_AGENT)
+
+    def switched(self) -> None:
+        box = self.target.box if self.target else None
+        agents = [self.target.agent] if self.target and self.target.agent else []
+        self.query_one(ArtifactsPane).retarget(box, agents)
+        for view in self.query(SessionView):
+            view.reset(box.id if box else None)
+        for box_id, console in self.consoles.items():
+            console.display = bool(box) and box_id == box.id
+        self.query_one("#shell-hint").display = not self.console()
+        self.reload_tab()
 
     def update(self, pick: Pick) -> None:
-        """Fresh data from the app's refresh."""
+        """Fresh data for the agent already shown."""
         self.target = pick
         self.query_one("#agent-info", Static).update(info(pick))
-        self.query_one(MessageBar).set_target(pick if pick.agent else None)
-        self.query_one(ArtifactsPane).agents = self.agents()
         rows = result_rows(pick)
         self.replies = [text for _, text in rows]
         panel = self.query_one("#result-list", OptionList)
         fill(panel, [row for row, _ in rows], "No results yet.", panel.highlighted)
 
-    @property
-    def title(self) -> str:
-        box, agent = self.target.box, self.target.agent
-        return box.labels.get("wisp/task") or (agent.preview if agent else "") or box.name
-
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         if event.option_list.id != "result-list" or event.option_index >= len(self.replies):
             return
         event.stop()
-        self.app.push_screen(ResultScreen(self.title, self.replies[event.option_index]))
+        self.app.push_screen(ResultScreen(task_of(self.target), self.replies[event.option_index]))
 
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
-        """Artifacts, logs, and checkpoints load when you look at them, so highlighting an
-        agent never wakes its sprite."""
-        loaders = {"artifacts": self.query_one(ArtifactsPane).load, "logs": self.load_logs,
-                   "checkpoints": self.query_one(CheckpointsPane).load}
-        if load := loaders.get(event.pane.id):
-            load()
+        self.reload_tab()
 
-    @work(thread=True, exclusive=True, group="logs")
-    def load_logs(self) -> None:
-        """The agent's conversation (prompts, replies, tool calls), then the setup output and
-        Claude's stderr. Both live on the sprite, so reading them wakes it."""
-        box, agent = self.target.box.id, self.target.agent
-        try:
-            lines = [render_line(line) for line in self.sprites.events(box, agent.id)] if agent else []
-            run_log = self.sprites.run_log(box) or "Nothing yet."
-            served = self.sprites.serve_log(box) or "Not served yet. u serves it."
-            evidence = self.sprites.evidence_log(box) or "No evidence yet. e records it."
-        except Exception as error:  # noqa: BLE001 - shown, not raised
-            lines, run_log, served, evidence = [Text(error_text(error), "red")], "", "", ""
-        for title, text in (("Setup and stderr", run_log), ("Served on port 8080", served),
-                            ("Evidence", evidence)):
-            lines += [Text(""), Text(title, "bold"), Text(text)]
-        self.app.call_from_thread(self.show_logs, lines)
-
-    def show_logs(self, lines: list[Text]) -> None:
-        self.log_text = "\n".join(line.plain for line in lines)
-        log = self.query_one("#log-view", RichLog)
-        log.clear()
-        for line in lines:
-            log.write(line)
+    def reload_tab(self) -> None:
+        """Artifacts and the transcript load when you look at them, so moving the cursor
+        never starts a sprite."""
+        active = self.query_one("#tabs", TabbedContent).active
+        if not self.target:
+            return
+        loaders = {"artifacts": lambda: self.query_one(ArtifactsPane).load(),
+                   "transcript": lambda: self.query_one("#transcript-view").load(self.target)}
+        if active in loaders:
+            loaders[active]()
 
     def copy_text(self) -> str:
         """The highlighted reply, the artifact in the viewer, or the logs."""
         active = self.query_one("#tabs", TabbedContent).active
         if active == "artifacts":
             return self.query_one(ArtifactsPane).shown
-        if active == "logs":
-            return self.log_text
+        if active == "transcript":
+            return self.query_one("#transcript-view", SessionView).text
         index = self.query_one("#result-list", OptionList).highlighted
         return self.replies[index] if index is not None and index < len(self.replies) else ""
 
-    def show_tab(self, tab: str, focus: bool = False) -> None:
-        """Show a tab. With focus, the first widget in it that takes focus gets it."""
-        if not self.ready:
-            self.when_ready(lambda: self.show_tab(tab, focus))
-            return
+    def action_tab(self, tab: str) -> None:
         self.query_one("#tabs", TabbedContent).active = tab
-        pane = self.query_one(f"#{tab}", TabPane)
-        target = next((w for w in pane.query("*") if w.focusable), None) if focus else None
-        if target:
-            target.focus()
 
     def focus_results(self) -> None:
-        self.show_tab("results", focus=True)
+        self.action_tab("results")
+        self.query_one("#result-list").focus()
 
-    def focus_message_bar(self) -> None:
-        self.query_one(MessageBar).focus_input()
-
-    # The shell
+    # The shell: one per agent, kept while the cursor is elsewhere
 
     def console(self) -> Console | None:
-        found = self.query(Console)
-        return found.first() if found else None
+        return self.consoles.get(self.target.box.id) if self.target else None
 
-    def attach(self, console: Console) -> None:
-        if not self.ready:
-            self.when_ready(lambda: self.attach(console))
-            return
-        self.query_one("#shell-hint").display = False
+    def attach(self, box_id: str, console: Console) -> None:
+        self.consoles[box_id] = console
         self.query_one("#shell", TabPane).mount(console)
-        self.show_shell()
+        console.display = bool(self.target) and self.target.box.id == box_id
+        if console.display:
+            self.query_one("#shell-hint").display = False
+            self.show_shell()
 
     def show_shell(self) -> None:
-        self.show_tab("shell")
+        self.action_tab("shell")
         if console := self.console():
             self.call_after_refresh(console.focus)
 
@@ -196,14 +209,17 @@ class AgentPanel(Vertical):
         self.focus_results()
 
     def on_console_closed(self, message: Console.Closed) -> None:
+        self.consoles = {k: c for k, c in self.consoles.items() if c is not message.console}
         message.console.remove()
-        self.query_one("#shell-hint").display = True
+        self.query_one("#shell-hint").display = not self.console()
         self.notify("Console closed.")
 
-    def action_back(self) -> None:
-        """Back to the agent list, where the keys still act on this agent."""
-        self.screen.query_one("#agents").focus()
+    def forget(self, box_id: str) -> None:
+        """The agent is closed: end its shell."""
+        if console := self.consoles.pop(box_id, None):
+            console.close()
+            console.remove()
 
-    def close(self) -> None:
-        if console := self.console():
+    def close_all(self) -> None:
+        for console in self.consoles.values():
             console.close()

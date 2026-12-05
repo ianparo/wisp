@@ -1,6 +1,6 @@
 import pytest
 
-from wisp.config import Settings, load
+from wisp.config import RepoCommands, Settings, load
 
 
 @pytest.fixture(autouse=True)
@@ -16,17 +16,53 @@ def test_no_file_means_defaults(tmp_path):
     assert load(tmp_path / "missing.toml") == Settings()
 
 
-def test_settings_read_the_git_profile(tmp_path, monkeypatch):
+def test_settings_read_the_git_profile_and_repo_tables(tmp_path):
     profile = tmp_path / "gitconfig"
-    profile.write_text("[user]\n\tname = Ian\n\temail = tacoda@hey.com\n"
-                       "[core]\n\tsshCommand = ssh -i ~/.ssh/id_tacoda\n")
+    profile.write_text("[user]\n\tname = Ian\n\temail = tacoda@hey.com\n")
     path = tmp_path / "config.toml"
-    path.write_text(f'git = "{profile}"\nrepo_owners = ["tacoda"]\n')
+    path.write_text(f'org = "dev-parento"\ngit = "{profile}"\nrepo_owners = ["tacoda"]\n'
+                    'setup = "claude plugin install caveman@tacoda"\n'
+                    '[repo."tacoda/wisp"]\nsetup = "make setup"\nserve = "make serve"\n'
+                    'port = 8000\n')
     settings = load(path)
-    assert settings.repo_owners == ("tacoda",)
-    monkeypatch.setenv("SPRITES_TOKEN", "k")
+    assert settings.org == "dev-parento" and settings.repo_owners == ("tacoda",)
+    assert settings.identity().email == "tacoda@hey.com"
+    assert settings.setup == "claude plugin install caveman@tacoda"
+    assert settings.commands_for("tacoda/wisp") == RepoCommands("make setup", "make serve", 8000)
+    assert settings.commands_for("tacoda/wisp").servable
+    assert settings.commands_for("other/repo") == RepoCommands()
+
+
+def test_unknown_keys_are_rejected_at_the_top_and_in_a_repo_table(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('token_env = "SPRITES_TOKEN"\n')
+    with pytest.raises(ValueError, match="unknown keys token_env"):
+        load(path)
+    path.write_text('[repo."a/b"]\nevidence = "x"\n')
+    with pytest.raises(ValueError, match="repo a/b: unknown keys evidence"):
+        load(path)
+
+
+def test_connect_needs_an_org_and_a_fly_login(monkeypatch):
+    with pytest.raises(ValueError, match="fly orgs list"):
+        Settings().connect()
+    monkeypatch.setattr("wisp.config.fly_token", lambda: "")
+    with pytest.raises(ValueError, match="fly auth login"):
+        Settings(org="dev-parento").connect()
+
+
+def test_connect_trades_the_fly_login_for_a_sprites_token(monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "c")
-    assert settings.connect().identity.email == "tacoda@hey.com"
+    monkeypatch.setattr("wisp.config.fly_token", lambda: "fm2_macaroon")
+    monkeypatch.setattr("wisp.config.org_slug", lambda org: "dev-parento")  # "Dev Parento" too
+    traded = []
+    monkeypatch.setattr("wisp.sprites.SpritesClient.create_token",
+                        staticmethod(lambda mac, org: traded.append((mac, org)) or "sprites-tok"))
+    sprites = Settings(org="dev-parento").connect()
+    assert traded == [("fm2_macaroon", "dev-parento")]
+    assert sprites.client.token == "sprites-tok" and sprites.account.org == "dev-parento"
+    assert sprites.shell("wisp-a") == ["fly", "sprites", "console", "-s", "wisp-a",
+                                       "-o", "dev-parento"]
 
 
 def test_agents_get_the_claude_token_and_the_named_extras(monkeypatch):
@@ -37,49 +73,15 @@ def test_agents_get_the_claude_token_and_the_named_extras(monkeypatch):
     assert settings.agent_env() == {"GH_TOKEN": "gh", "CLAUDE_CODE_OAUTH_TOKEN": "sub"}
 
 
-def test_a_missing_claude_token_says_how_to_make_one(monkeypatch):
-    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
-    with pytest.raises(ValueError, match="claude setup-token"):
-        Settings().agent_env()
-
-
-def test_a_missing_token_names_the_env_var(monkeypatch):
-    monkeypatch.delenv("MY_SPRITES", raising=False)
-    with pytest.raises(ValueError, match="MY_SPRITES"):
-        Settings(token_env="MY_SPRITES").connect()
-
-
-def test_unknown_keys_are_rejected(tmp_path):
-    path = tmp_path / "config.toml"
-    path.write_text('[workspaces.x]\naccount = "y"\n')
-    with pytest.raises(ValueError, match="unknown keys workspaces"):
-        load(path)
-
-
 def test_agents_get_the_gh_accounts_token_unless_env_names_one(monkeypatch, gh_account):
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "c")
     monkeypatch.delenv("GH_TOKEN", raising=False)
     assert Settings(gh_user="ianparo").agent_env()["GH_TOKEN"] == "gho_account"
     assert gh_account == ["ianparo"]
     assert "GH_TOKEN" not in Settings(gh_user="none").agent_env()  # gh has no token
-    monkeypatch.setenv("GH_TOKEN", "mine")
-    assert Settings(env=("GH_TOKEN",)).agent_env()["GH_TOKEN"] == "mine"
 
 
-def test_a_repo_table_sets_its_own_setup_serve_and_evidence(tmp_path):
-    path = tmp_path / "config.toml"
-    path.write_text('setup = "base.sh"\nserve = "npm start"\nevidence = "npm run shots"\n'
-                    '[repo."ianparo/claimdet"]\nsetup = "claimdet.sh"\nserve = "bin/dev"\n'
-                    'evidence = "npx playwright test"\n')
-    settings = load(path)
-    assert settings.defaults_for("ianparo/claimdet") == (
-        "claimdet.sh", "bin/dev", "npx playwright test")
-    assert settings.defaults_for("tacoda/other") == ("base.sh", "npm start", "npm run shots")
-    assert Settings().defaults_for("x/y") == ("", "", "")
-
-
-def test_unknown_keys_in_a_repo_table_are_rejected(tmp_path):
-    path = tmp_path / "config.toml"
-    path.write_text('[repo."a/b"]\nport = 3000\n')
-    with pytest.raises(ValueError, match="unknown keys for a/b: port"):
-        load(path)
+def test_a_missing_claude_token_says_how_to_make_one(monkeypatch):
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    with pytest.raises(ValueError, match="claude setup-token"):
+        Settings().agent_env()

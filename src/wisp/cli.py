@@ -1,16 +1,18 @@
-"""`wisp` opens the TUI. `wisp agent` starts agents without it."""
+"""`wisp` opens the TUI. The subcommands do the same work from the shell: start agents,
+list them, prompt, steer, interrupt, read their results, and destroy them."""
 
 import argparse
 import asyncio
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TextIO
 
-from wisp.config import load
+from wisp.commands import dispatch
+from wisp.config import Settings, load
 from wisp.core import Order, error_text
-from wisp.orders import from_args, with_defaults
+from wisp.orders import from_args
 from wisp.sprites import Sprites
 
 MAX_PARALLEL = 8
@@ -25,9 +27,8 @@ EXAMPLES = """examples:
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(
         prog="wisp", description="One-key terminal UI for Claude Code agents on fly.io Sprites.",
-        epilog="Config: ~/.config/wisp/config.toml (optional). "
-               "The Sprites token comes from SPRITES_TOKEN, the Claude token "
-               "from CLAUDE_CODE_OAUTH_TOKEN.")
+        epilog="Config: ~/.config/wisp/config.toml (set org). Wisp uses your Fly.io login, "
+               "and the Claude token from CLAUDE_CODE_OAUTH_TOKEN.")
     sub = root.add_subparsers(dest="command")
     a = sub.add_parser("agent", help="start agents, each with its own sprite, without the TUI",
                        epilog=EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -35,16 +36,27 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument("--prompt-file", metavar="PATH", help="read the task from a file")
     a.add_argument("--repo", help="owner/name or GitHub URL, cloned to ~/name")
     a.add_argument("--model", help="Claude model (default: Claude's default)")
-    a.add_argument("--setup", metavar="SCRIPT",
-                   help="script run in the repo on each new sprite (default: the config's, for the repo)")
-    a.add_argument("--serve", metavar="COMMAND",
-                   help="command that runs the project on $PORT 8080, for UAT (default: the config's)")
-    a.add_argument("--evidence", metavar="COMMAND",
-                   help="command that writes screenshots or reports to $EVIDENCE_DIR "
-                        "(default: the config's)")
     a.add_argument("--orders", metavar="FILE.toml",
                    help="start an agent for every [[order]] in the file; flags become defaults")
+    manage(sub)
     return root
+
+
+def manage(sub) -> None:
+    """The commands that act on running agents, named by sprite name or a unique prefix."""
+    sub.add_parser("agents", help="list agents and what each is doing")
+    for name, does in (("prompt", "send an agent a prompt (starts a cold sprite)"),
+                       ("steer", "steer an agent's running turn")):
+        p = sub.add_parser(name, help=does)
+        p.add_argument("agent", help="sprite name, or a unique prefix")
+        p.add_argument("text", help='what to say, or "-" to read it from stdin')
+    sub.add_parser("interrupt", help="stop an agent's running turn").add_argument("agent")
+    r = sub.add_parser("results", help="an agent's newest reply")
+    r.add_argument("agent")
+    r.add_argument("--all", action="store_true", help="every reply, newest first")
+    d = sub.add_parser("destroy", help="destroy an agent and its sprite (logs are saved first)")
+    d.add_argument("agent")
+    d.add_argument("--yes", action="store_true", help="don't ask first")
 
 
 def label(order: Order) -> str:
@@ -66,12 +78,17 @@ class Streams:
     stdin: TextIO = field(default_factory=lambda: sys.stdin)
 
 
-def start_agents(args, connect, io: Streams | None = None,
-                 defaults=lambda repo: ("", "", "")) -> int:
-    """Read and check every order, fill in the config's defaults, then run them in parallel."""
-    io = io or Streams()
+def prepare(orders: list[Order], settings: Settings) -> list[Order]:
+    """Each order with your tools' setup and its repo's setup command."""
+    return [replace(order, tools=settings.setup, setup=settings.commands_for(order.repo).setup)
+            for order in orders]
+
+
+def start_agents(args, connect, io: Streams | None = None, settings: Settings | None = None) -> int:
+    """Read and check every order, then run them in parallel."""
+    io, settings = io or Streams(), settings or Settings()
     try:
-        orders = [with_defaults(order, defaults) for order in from_args(args, io.stdin)]
+        orders = prepare(from_args(args, io.stdin), settings)
         sprites = connect()
     except (ValueError, OSError) as error:
         print(f"wisp: {error}", file=io.err)
@@ -91,11 +108,13 @@ def main(argv: list[str] | None = None) -> None:
     except (ValueError, OSError) as error:
         sys.exit(f"wisp: {error}")
     if args.command == "agent":
-        sys.exit(start_agents(args, settings.connect, defaults=settings.defaults_for))
+        sys.exit(start_agents(args, settings.connect, settings=settings))
     try:
         sprites = settings.connect()
-    except ValueError as error:
-        sys.exit(f"wisp: {error}")
+    except Exception as error:  # noqa: BLE001 - a missing login or org, said plainly
+        sys.exit(f"wisp: {error_text(error)}")
+    if args.command:
+        sys.exit(dispatch(args, sprites, Streams()))
 
     from wisp.app import Wisp
 
@@ -105,10 +124,10 @@ def main(argv: list[str] | None = None) -> None:
 def run_tui(app, exit_process=os._exit) -> None:
     """Run the app, then end the process without waiting on background threads.
 
-    Wisp's threads only read from Sprites (a stream waits up to a minute for its
-    next frame), so nothing is lost by not joining them. Waiting is what made
-    quitting hang: asyncio.run joins its executor, then Python joins it again.
-    The terminal is already restored when run_async returns.
+    Wisp's threads only read from Sprites (a transcript follow reads every couple of
+    seconds), so nothing is lost by not joining them. Waiting is what made quitting
+    hang: asyncio.run joins its executor, then Python joins it again. The terminal is
+    already restored when run_async returns.
     """
     loop = asyncio.new_event_loop()
     try:

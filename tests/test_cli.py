@@ -111,32 +111,13 @@ def test_quitting_does_not_wait_for_a_stuck_thread():
     assert codes == [0] and time.monotonic() - started < 5
 
 
-def test_setup_comes_from_the_flag_or_the_order_file(tmp_path):
-    (tmp_path / "rails.sh").write_text("bundle install")
-    (tmp_path / "node.sh").write_text("npm ci")
-    _, orders, _ = run(["--setup", str(tmp_path / "rails.sh"), "go"])
-    assert orders[0].setup == "bundle install"
-    (tmp_path / "o.toml").write_text('[[order]]\nprompt = "a"\nsetup = "node.sh"\n')
-    _, orders, _ = run(["--orders", str(tmp_path / "o.toml")])
-    assert orders[0].setup == "npm ci"
-
-
-def test_a_missing_setup_script_fails_before_any_agent(tmp_path):
-    code, orders, out = run(["--setup", str(tmp_path / "gone.sh"), "go"])
-    assert code == 2 and orders == [] and "gone.sh" in out
-
-
-def test_the_configs_repo_defaults_fill_what_an_order_leaves_out(tmp_path):
-    (tmp_path / "claimdet.sh").write_text("bundle install")
-    defaults = {"ianparo/claimdet": (str(tmp_path / "claimdet.sh"), "bin/dev", "npx playwright test")}
+def test_each_order_gets_your_tools_setup_and_its_repos_setup_command():
+    from wisp.config import RepoCommands, Settings
+    settings = Settings(setup="claude plugin install caveman@tacoda",
+                        repo={"tacoda/wisp": RepoCommands(setup="make setup")})
     sprites = FakeSprites()
-    args = parser().parse_args(["agent", "--repo", "ianparo/claimdet", "go"])
+    args = parser().parse_args(["agent", "--repo", "tacoda/wisp", "go"])
     start_agents(args, lambda: sprites, Streams(out=io.StringIO(), err=io.StringIO()),
-                 defaults=lambda repo: defaults.get(repo, ("", "", "")))
-    first = sprites.orders[0]
-    assert (first.setup, first.serve, first.evidence) == (
-        "bundle install", "bin/dev", "npx playwright test")
-    args = parser().parse_args(["agent", "--repo", "ianparo/claimdet", "--serve", "make up", "go"])
-    start_agents(args, lambda: sprites, Streams(out=io.StringIO(), err=io.StringIO()),
-                 defaults=lambda repo: defaults.get(repo, ("", "", "")))
-    assert sprites.orders[1].serve == "make up"  # the flag wins
+                 settings=settings)
+    order = sprites.orders[0]
+    assert (order.tools, order.setup) == ("claude plugin install caveman@tacoda", "make setup")
