@@ -3,6 +3,15 @@ import pytest
 from wisp.config import Settings, load
 
 
+@pytest.fixture(autouse=True)
+def gh_account(monkeypatch):
+    """No test asks the real gh for a token."""
+    asked = []
+    monkeypatch.setattr("wisp.config.gh_token",
+                        lambda user: asked.append(user) or ("gho_account" if user != "none" else ""))
+    return asked
+
+
 def test_no_file_means_defaults(tmp_path):
     assert load(tmp_path / "missing.toml") == Settings()
 
@@ -45,3 +54,13 @@ def test_unknown_keys_are_rejected(tmp_path):
     path.write_text('[workspaces.x]\naccount = "y"\n')
     with pytest.raises(ValueError, match="unknown keys workspaces"):
         load(path)
+
+
+def test_agents_get_the_gh_accounts_token_unless_env_names_one(monkeypatch, gh_account):
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "c")
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    assert Settings(gh_user="ianparo").agent_env()["GH_TOKEN"] == "gho_account"
+    assert gh_account == ["ianparo"]
+    assert "GH_TOKEN" not in Settings(gh_user="none").agent_env()  # gh has no token
+    monkeypatch.setenv("GH_TOKEN", "mine")
+    assert Settings(env=("GH_TOKEN",)).agent_env()["GH_TOKEN"] == "mine"

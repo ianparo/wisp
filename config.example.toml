@@ -8,6 +8,6 @@ claude_token_env = "CLAUDE_CODE_OAUTH_TOKEN"    # default; from `claude setup-to
 
 git = "~/.gitconfig-tacoda"     # user.name/email for commits on the sprite
 repo_owners = ["tacoda"]        # gh repo list for the repo picker
-# gh_user = "tacoda"            # gh account to list as (default: the active gh account)
+# gh_user = "tacoda"            # gh account for the repo list and the sprite's GH_TOKEN (default: active)
 # setup = "~/.config/wisp/setup.sh"  # run in the repo on each new sprite; the form can pick another
 # public_url = false                 # true: an agent's sprite URL opens without a Sprites login (UAT)

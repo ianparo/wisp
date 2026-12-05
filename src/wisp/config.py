@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from wisp.core import GitIdentity
-from wisp.local import git_identity, list_repos
+from wisp.local import gh_token, git_identity, list_repos
 from wisp.sprites import TOKEN_VAR, Sprites
 
 CONFIG_PATH = Path(os.getenv("WISP_CONFIG", "~/.config/wisp/config.toml")).expanduser()
@@ -30,7 +30,7 @@ class Settings:
     base_url: str | None = None
     git: str | None = None  # gitconfig profile file, e.g. ~/.gitconfig-tacoda
     repo_owners: tuple[str, ...] = ()  # gh owners for the repo list; yours when empty
-    gh_user: str | None = None  # gh account to list repos as; the active one when unset
+    gh_user: str | None = None  # gh account for repos and the sprite; the active one when unset
     setup: str | None = None  # local script run on each new sprite, in the repo
     public_url: bool = False  # each agent's sprite URL opens without a Sprites login
 
@@ -41,12 +41,15 @@ class Settings:
         return list_repos(self.repo_owners, self.gh_user)
 
     def agent_env(self) -> dict[str, str]:
-        """What every agent gets: the Claude token, then each name in `env` that is set."""
+        """What every agent gets: each name in `env` that is set, a GitHub token, and the
+        Claude token. The GitHub token is GH_TOKEN from `env`, else the gh account's own."""
         claude = os.environ.get(self.claude_token_env)
         if not claude:
             raise ValueError(f"Set {self.claude_token_env} to your Claude subscription token. "
                              "Run `claude setup-token` to make one.")
         extra = {name: os.environ[name] for name in self.env if os.environ.get(name)}
+        if "GH_TOKEN" not in extra and (github := gh_token(self.gh_user)):
+            extra["GH_TOKEN"] = github
         return {**extra, TOKEN_VAR: claude}
 
     def connect(self) -> Sprites:

@@ -24,13 +24,18 @@ def git_identity(profile: str) -> GitIdentity:
     return GitIdentity(name=name, email=email)
 
 
+def gh_token(gh_user: str | None) -> str:
+    """The gh account's token (the active account without a user), or "" if gh has none."""
+    command = ["gh", "auth", "token", *(["--user", gh_user] if gh_user else [])]
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
 def gh_env(gh_user: str | None) -> dict[str, str]:
     """Env for gh. With a user, run as that account instead of the active one."""
     env = dict(os.environ)
     if gh_user:
-        token = subprocess.run(["gh", "auth", "token", "--user", gh_user],
-                               capture_output=True, text=True, check=True)
-        env["GH_TOKEN"] = token.stdout.strip()
+        env["GH_TOKEN"] = gh_token(gh_user)
     return env
 
 

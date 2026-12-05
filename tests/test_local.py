@@ -19,7 +19,7 @@ def test_list_repos_asks_gh_per_owner_as_the_chosen_user(monkeypatch):
     def fake_run(command, **kwargs):
         calls.append((command, kwargs.get("env", {}).get("GH_TOKEN")))
         out = "tok\n" if command[1] == "auth" else f"{command[3]}/b\n{command[3]}/a\n"
-        return SimpleNamespace(stdout=out)
+        return SimpleNamespace(stdout=out, returncode=0)
     monkeypatch.setattr(local.subprocess, "run", fake_run)
 
     assert local.list_repos(("tacoda", "parento"), "tacoda") == [

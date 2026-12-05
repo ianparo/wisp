@@ -443,8 +443,13 @@ class Sprites:
         self._bash(name, script, "Writing files", env)
 
     def _setup_script(self, order: Order) -> str:
-        """Set the git identity, clone, then the order's own setup. Claude is on the image."""
-        steps = [prepared] if (prepared := order.prepare_command(self.identity)) else []
+        """Git credentials, the git identity, the clone, then the order's own setup.
+
+        With a GH_TOKEN, `gh auth setup-git` makes git use it, so the clone and the agent's
+        pushes work. Claude is already on the image.
+        """
+        steps = ["gh auth setup-git"] if "GH_TOKEN" in self.env else []
+        steps += [prepared] if (prepared := order.prepare_command(self.identity)) else []
         where = order.folder if order.repo else "~"
         steps += [f"cd {where} && bash ~/.wisp/setup.sh"] if order.setup else []
         return " && ".join(steps)

@@ -298,3 +298,16 @@ def test_a_public_url_is_set_only_when_asked(client, tmp_path):
     assert not services(client, "update_url_settings")
     Sprites(client, ledger_path=tmp_path / "a.json", public_url=True).start_agent(Order("go"))
     assert services(client, "update_url_settings")[0][2] == "public"
+
+
+def test_a_github_token_sets_up_git_before_the_clone(client, tmp_path):
+    with_token = Sprites(client, env={"GH_TOKEN": "gho", "CLAUDE_CODE_OAUTH_TOKEN": "t"},
+                         ledger_path=tmp_path / "a.json")
+    with_token.start_agent(Order("go", repo="tacoda/wisp"))
+    setup = script_run(client, "gh repo clone")[2][-1]
+    assert setup.index("gh auth setup-git") < setup.index("gh repo clone")
+
+
+def test_no_github_token_skips_git_setup(sprites, client):
+    sprites.start_agent(Order("go", repo="tacoda/wisp"))
+    assert "setup-git" not in script_run(client, "gh repo clone")[2][-1]
