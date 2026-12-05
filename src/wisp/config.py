@@ -5,12 +5,13 @@ token, and `claude_token_env` the one with your Claude subscription token (from
 `claude setup-token`). `env` names more local env vars to pass to every agent.
 `git` names a gitconfig profile file: its user.name and user.email go onto
 every sprite. `setup` names a local script that prepares a new sprite for your
-stack; the agent form and `--setup` can pick another one per agent.
+stack, `serve` is the command that runs the project for UAT, and `evidence` records
+screenshots or reports. A `[repo."owner/name"]` table sets these for one repo; the agent form fills them in when you pick that repo.
 """
 
 import os
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from wisp.core import GitIdentity
@@ -19,7 +20,8 @@ from wisp.sprites import TOKEN_VAR, Sprites
 
 CONFIG_PATH = Path(os.getenv("WISP_CONFIG", "~/.config/wisp/config.toml")).expanduser()
 KEYS = {"token_env", "claude_token_env", "env", "base_url", "git", "repo_owners", "gh_user",
-        "setup", "public_url"}
+        "setup", "serve", "evidence", "repo", "public_url"}
+REPO_KEYS = {"setup", "serve", "evidence"}
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,9 @@ class Settings:
     repo_owners: tuple[str, ...] = ()  # gh owners for the repo list; yours when empty
     gh_user: str | None = None  # gh account for repos and the sprite; the active one when unset
     setup: str | None = None  # local script run on each new sprite, in the repo
+    serve: str | None = None  # command that runs the project on port 8080, for UAT
+    evidence: str | None = None  # command that writes screenshots and reports to $EVIDENCE_DIR
+    per_repo: dict[str, dict[str, str]] = field(default_factory=dict)  # [repo."o/n"] tables
     public_url: bool = False  # each agent's sprite URL opens without a Sprites login
 
     def identity(self) -> GitIdentity | None:
@@ -39,6 +44,22 @@ class Settings:
 
     def repos(self) -> list[str]:
         return list_repos(self.repo_owners, self.gh_user)
+
+    def setup_for(self, repo: str) -> str:
+        """The repo's own setup script, else the default one, else none."""
+        return self.per_repo.get(repo, {}).get("setup") or self.setup or ""
+
+    def serve_for(self, repo: str) -> str:
+        """The repo's own serve command, else the default one, else none."""
+        return self.per_repo.get(repo, {}).get("serve") or self.serve or ""
+
+    def evidence_for(self, repo: str) -> str:
+        """The repo's own evidence command, else the default one, else none."""
+        return self.per_repo.get(repo, {}).get("evidence") or self.evidence or ""
+
+    def defaults_for(self, repo: str) -> tuple[str, str, str]:
+        """What the agent form fills in for a repo: setup script, serve and evidence commands."""
+        return self.setup_for(repo), self.serve_for(repo), self.evidence_for(repo)
 
     def agent_env(self) -> dict[str, str]:
         """What every agent gets: each name in `env` that is set, a GitHub token, and the
@@ -68,5 +89,9 @@ def load(path: Path = CONFIG_PATH) -> Settings:
     unknown = set(raw) - KEYS
     if unknown:
         raise ValueError(f"{path}: unknown keys {', '.join(sorted(unknown))}")
+    per_repo = raw.pop("repo", {})
+    for repo, table in per_repo.items():
+        if unknown := set(table) - REPO_KEYS:
+            raise ValueError(f"{path}: unknown keys for {repo}: {', '.join(sorted(unknown))}")
     tuples = {key: tuple(raw[key]) for key in ("repo_owners", "env") if key in raw}
-    return Settings(**{**raw, **tuples})
+    return Settings(**{**raw, **tuples}, per_repo=per_repo)

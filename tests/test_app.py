@@ -7,6 +7,7 @@ from wisp.app import Wisp
 from wisp.config import Settings
 from wisp.console import Console
 from wisp.core import Agent, Artifact, Box, Checkpoint, Line, Order, Result
+from wisp.dashboard import Dashboard
 from wisp.message_bar import MessageBar
 
 BOX = "wisp-fix-tests-1a2b"
@@ -66,6 +67,12 @@ class FakeSprites:
     def run_log(self, name):
         return "Cloning into 'wisp'..."
 
+    def serve_log(self, name):
+        return "listening on :8080"
+
+    def evidence_log(self, name):
+        return "3 passed"
+
     def shell(self, name):
         return BASH
 
@@ -104,17 +111,26 @@ async def run(steps, inspect=lambda app: None, sprites=None, **options):
         return sprites, inspect(app)
 
 
-def open_row(index):
-    """Open the agent on this Home row: 0 is up, 1 is asleep."""
+def highlight(index):
+    """Highlight the agent on this Home row, with focus on the list: 0 is running, 1 is cold."""
     async def step(app, pilot):
-        app.query_one("#agents").highlighted = index
-        app.query_one("#agents").focus()
-        await pilot.press("enter")
+        agents = app.query_one("#agents")
+        agents.focus()
+        agents.highlighted = index
         await pilot.pause()
     return step
 
 
-into_agent, into_sleeper = open_row(0), open_row(1)
+into_agent, into_sleeper = highlight(0), highlight(1)
+
+
+def panel(app):
+    """The highlighted agent's panel."""
+    return app.query_one(Dashboard).panel()
+
+
+def target(app):
+    return app.query_one(Dashboard).target().box.id
 
 
 def choose(field, value):
@@ -132,9 +148,9 @@ def screen_name(app):
     return type(app.screen).__name__
 
 
-def rows(app, selector):
-    panel = app.screen.query_one(selector)
-    return [str(panel.get_option_at_index(i).prompt) for i in range(panel.option_count)]
+def rows(app, selector, root=None):
+    found = (root or app.screen).query_one(selector)
+    return [str(found.get_option_at_index(i).prompt) for i in range(found.option_count)]
 
 
 def footer(app):
@@ -148,9 +164,9 @@ async def test_home_lists_every_agent_with_what_it_is_doing():
     _, (cards, lines) = await run([], sprites=FakeSprites(IDLE), inspect=lambda app: (
         [str(app.query_one(f"#metric-{i}", Static).render()).split("\n")[0] for i in range(3)],
         rows(app, "#agents")))
-    assert cards == ["0", "2", "1"]  # working, in inbox, sprites awake
+    assert cards == ["0", "2", "1"]  # working, in inbox, sprites running
     assert lines[0].startswith("? asks  claude  fix tests  tacoda/wisp")
-    assert lines[1].startswith("○ waiting, asleep  claude  write docs")
+    assert lines[1].startswith("○ waiting, cold  claude  write docs")
 
 
 async def test_polling_never_reads_a_sleeping_sprite():
@@ -179,6 +195,18 @@ async def test_a_missing_setup_script_starts_nothing(tmp_path):
     assert acted(sprites) == []
 
 
+async def test_picking_a_repo_fills_in_its_setup_script_and_serve_command(tmp_path):
+    script = tmp_path / "claimdet.sh"
+    script.write_text("bundle install\n")
+    settings = Settings(serve="npm start",
+                        per_repo={"ianparo/claimdet": {"setup": str(script), "serve": "bin/dev"}})
+    sprites, _ = await run(["n", choose("repo", "ianparo/claimdet"), "tab", "tab",
+                            tuple("go"), "enter"],
+                           repos=["ianparo/claimdet", "tacoda/wisp"], settings=settings)
+    order = acted(sprites)[0][1]
+    assert (order.setup, order.serve) == ("bundle install\n", "bin/dev")
+
+
 async def test_the_agent_form_needs_a_prompt_and_a_good_repo():
     sprites, _ = await run(["n", "tab", "tab", "enter", "escape",
                             "n", tuple("not a repo"), "tab", "tab", tuple("go"), "enter"])
@@ -197,16 +225,31 @@ async def test_home_shows_inbox_keys_only_while_the_inbox_has_focus():
     _, inbox_keys = await run([into_inbox], inspect=footer)
     _, keys = await run([agents], inspect=footer)
     assert {"y", "d", "p", "x", "n", "q"} <= inbox_keys
-    assert {"n", "C", "q"} <= keys and not {"y", "s", "x", "c"} & keys
+    assert {"n", "C", "q", "t", "s", "x", "c"} <= keys  # the highlighted agent's keys
+    assert not {"y", "d", "r", "g"} & keys  # it's working, and refresh is gone
 
 
-# The agent view
+# The highlighted agent
 
 
-async def test_enter_opens_an_agent_and_escape_goes_home():
-    _, names = await run([into_agent, lambda app: setattr(app, "seen", [screen_name(app)]),
-                          "escape"], inspect=lambda app: app.seen + [screen_name(app)])
-    assert names == ["AgentScreen", "Screen"]
+async def test_home_is_the_only_screen_and_shows_the_highlighted_agents_panel():
+    def look(app):
+        app.seen = [screen_name(app), panel(app).target.box.id]
+    _, seen = await run([into_sleeper, look], inspect=lambda app: app.seen + [panel(app).id])
+    assert seen == ["Screen", OFF, f"agent-{OFF}"]
+
+
+async def test_enter_goes_to_the_results_and_escape_back_to_the_agents():
+    def where(app):
+        app.seen = [app.focused.id]
+    _, seen = await run([into_agent, "enter", where, "escape"],
+                        inspect=lambda app: app.seen + [app.focused.id])
+    assert seen == ["result-list", "agents"]
+
+
+async def test_agent_keys_act_on_the_highlighted_agent_without_opening_it():
+    sprites, _ = await run([into_sleeper, "p", tuple("hi"), "enter"])
+    assert [(c[0], c[1], c[3]) for c in acted(sprites)] == [("prompt", OFF, "hi")]
 
 
 async def test_a_working_agent_can_be_steered_and_stopped():
@@ -227,7 +270,7 @@ async def test_y_d_p_r_answer_a_waiting_agent_with_a_new_turn():
 
 async def test_messaging_a_sleeping_agent_sends_a_turn():
     async def say(app, pilot):
-        app.screen.query_one(MessageBar).focus_input()
+        panel(app).query_one(MessageBar).focus_input()
         await pilot.press(*"hello", "enter")
     sprites, _ = await run([into_sleeper, say])
     assert [(c[0], c[1], c[3]) for c in acted(sprites)] == [("prompt", OFF, "hello")]
@@ -235,11 +278,12 @@ async def test_messaging_a_sleeping_agent_sends_a_turn():
 
 async def test_results_list_every_reply_and_enter_shows_one():
     async def open_first(app, pilot):
-        app.screen.query_one("#result-list").highlighted = 0
-        await pilot.press("enter")
+        panel(app).query_one("#result-list").highlighted = 0
+        await pilot.press("1", "enter")
         await pilot.pause()
     _, (lines, name) = await run(
-        [into_agent, lambda app: setattr(app, "seen", rows(app, "#result-list")), open_first],
+        [into_agent, lambda app: setattr(app, "seen", rows(app, "#result-list", panel(app))),
+         open_first],
         inspect=lambda app: (app.seen, screen_name(app)))
     assert lines[0].startswith("12:05  Should I also update the docs?")
     assert name == "ResultScreen"
@@ -247,7 +291,7 @@ async def test_results_list_every_reply_and_enter_shows_one():
 
 async def test_the_message_bar_sends_or_steers_and_f8_interrupts():
     async def say(app, pilot):
-        app.screen.query_one(MessageBar).focus_input()
+        panel(app).query_one(MessageBar).focus_input()
         await pilot.press(*"more", "enter", "f8")
     sprites, _ = await run([into_agent, say])
     assert acted(sprites) == [("steer", BOX, BOX, "more"), ("interrupt", BOX, BOX)]
@@ -258,11 +302,13 @@ async def test_logs_show_the_conversation_and_the_run_log():
         await pilot.press("l")
         await app.workers.wait_for_complete()
         await pilot.pause()
-        log = app.screen.query_one("#log-view", RichLog)
+        log = panel(app).query_one("#log-view", RichLog)
         app.seen = "\n".join(line.text for line in log.lines)
     _, text = await run([into_sleeper, logs], inspect=lambda app: app.seen)
     assert "› fix tests" in text and "done" in text
     assert "Setup and stderr" in text and "Cloning into 'wisp'" in text
+    assert "Served on port 8080" in text and "listening on :8080" in text
+    assert "Evidence" in text and "3 passed" in text
 
 
 async def test_artifacts_hold_only_what_the_agent_made():
@@ -271,7 +317,7 @@ async def test_artifacts_hold_only_what_the_agent_made():
         await pilot.press("v")
         await app.workers.wait_for_complete()
         await pilot.pause()
-        pane = app.screen.query_one(ArtifactsPane)
+        pane = panel(app).query_one(ArtifactsPane)
         app.seen = [[(a.kind, a.title) for a in pane.items]]
         pane.query_one("OptionList").highlighted = 1
         await app.workers.wait_for_complete()
@@ -282,15 +328,23 @@ async def test_artifacts_hold_only_what_the_agent_made():
     assert "print('hi')" in file
 
 
-async def test_opening_a_sleeping_agent_does_not_read_its_sprite():
+async def test_highlighting_a_sleeping_agent_does_not_read_its_sprite():
     sprites, _ = await run([into_sleeper])
     assert [c for c in sprites.calls if c[1] == OFF] == []
 
 
 async def test_x_closes_the_agent_and_destroys_its_sprite_after_confirming():
-    sprites, name = await run([into_agent, "x", "enter", "x", "n", "x", "escape", "x", "y"],
-                              inspect=screen_name)
-    assert acted(sprites) == [("delete", BOX)] and name == "Screen"
+    sprites, _ = await run([into_agent, "x", "enter", "x", "n", "x", "escape", "x", "y"])
+    assert acted(sprites) == [("delete", BOX)]
+
+
+async def test_a_panel_goes_once_its_sprite_leaves_the_list():
+    def gone(app):
+        app.sprites.boxes = lambda: FakeSprites.boxes(app.sprites)[1:]
+        app.reload()
+    _, left = await run([into_agent, gone],
+                        inspect=lambda app: [p.id for p in app.query("AgentPanel")])
+    assert f"agent-{BOX}" not in left
 
 
 async def test_close_names_unpushed_changes_and_the_button_closes_it():
@@ -340,33 +394,32 @@ async def test_x_dismisses_an_item_and_it_stays_dismissed(tmp_path):
 
 
 async def test_enter_on_an_inbox_item_opens_its_agent():
-    _, target = await run([into_inbox, "enter"], inspect=lambda app: app.screen.target.box.id)
-    assert target == OFF
+    _, found = await run([into_inbox, "enter"], inspect=target)
+    assert found == OFF
 
 
 async def test_right_bracket_opens_the_next_agent_with_an_inbox_item():
-    _, target = await run([into_agent, "right_square_bracket"],
-                          inspect=lambda app: app.screen.target.box.id)
-    assert target == OFF
+    _, found = await run([into_agent, "right_square_bracket"], inspect=target)
+    assert found == OFF
 
 
-async def test_the_shell_tab_survives_going_home_and_back():
+async def test_the_shell_survives_looking_at_another_agent():
     async def check(app, pilot):
         await pilot.pause(0.5)
         app.seen = [isinstance(app.focused, Console)]
         await pilot.press("ctrl+right_square_bracket", "escape")
-        await pilot.pause()
-        app.seen.append(screen_name(app))
+        await into_sleeper(app, pilot)
+        app.seen.append(target(app))
         await into_agent(app, pilot)
         await pilot.press("c")
         await pilot.pause()
         app.seen.append(isinstance(app.focused, Console))
     _, seen = await run([into_agent, "c", check], inspect=lambda app: app.seen)
-    assert seen == [True, "Screen", True]
+    assert seen == [True, OFF, True]
 
 
 async def test_the_shell_runs_what_the_seam_gives_for_that_sprite(monkeypatch):
-    monkeypatch.setattr("wisp.agent_view.AgentScreen.attach",
+    monkeypatch.setattr("wisp.agent_view.AgentPanel.attach",
                         lambda self, console: setattr(self.app, "argv", console.argv))
     sprites = FakeSprites()
     sprites.shell = lambda name: ["sprite", "console", "-s", name]
@@ -390,11 +443,11 @@ async def test_the_palette_opens_the_sprites_url(monkeypatch):
 
 async def test_S_lists_checkpoints_n_saves_one_and_enter_restores_after_confirming():
     def look(app):
-        app.seen = screen_name(app), rows(app, "#checkpoint-list")
-    sprites, (name, listed) = await run(
+        app.seen = app.focused.id, rows(app, "#checkpoint-list", panel(app))
+    sprites, (focused, listed) = await run(
         [into_agent, "S", look, "n", tuple("before"), "enter", "enter", "y"],
         inspect=lambda app: app.seen)
-    assert name == "CheckpointsScreen" and listed[0].startswith("◆ v2  tests pass")
+    assert focused == "checkpoint-list" and listed[0].startswith("◆ v2  tests pass")
     assert acted(sprites) == [("save_checkpoint", BOX, "before"),
                               ("restore_checkpoint", BOX, "v2")]
 
@@ -404,13 +457,58 @@ async def test_a_restore_needs_a_yes():
     assert acted(sprites) == []
 
 
+async def test_u_serves_the_project_with_the_agents_command_or_the_configs():
+    sprites, _ = await run([into_agent, "u"], settings=Settings(serve="npm start"))
+    assert acted(sprites) == [("serve", BOX, "npm start")]
+    labelled = FakeSprites()
+    labelled.boxes = lambda: [Box(BOX, BOX, "running", live=True,
+                                  labels={**LABELS, "wisp/serve": "bin/dev"})]
+    sprites, _ = await run([into_agent, "u"], sprites=labelled, settings=Settings(serve="x"))
+    assert acted(sprites) == [("serve", BOX, "bin/dev")]
+
+
+async def test_u_without_a_serve_command_starts_nothing():
+    sprites, _ = await run([into_agent, "u"])
+    assert acted(sprites) == []
+
+
+async def test_D_downloads_the_highlighted_artifact(tmp_path):
+
+    async def download(app, pilot):
+        await pilot.press("v")
+        await app.workers.wait_for_complete()
+        panel(app).query_one("ArtifactsPane OptionList").highlighted = 1
+        await pilot.press("D")
+        await app.workers.wait_for_complete()
+        panel(app).query_one("ArtifactsPane OptionList").highlighted = 0
+        await pilot.press("D")
+    await run([into_agent, download])
+    saved = tmp_path / "downloads" / BOX
+    assert (saved / "wisp/app.py").read_bytes() == b"PNG"  # the fake's download
+    assert (saved / "wisp.diff").read_text().startswith("### /home/sprite/wisp")
+
+
+async def test_e_records_evidence_with_the_configs_command():
+    sprites = FakeSprites()
+    sprites.evidence = lambda name, command: sprites.calls.append(("evidence", name, command)) or 0
+    await run([into_agent, "e"], sprites=sprites,
+              settings=Settings(per_repo={"tacoda/wisp": {"evidence": "npx playwright test"}}))
+    assert ("evidence", BOX, "npx playwright test") in sprites.calls
+
+
+async def test_e_without_an_evidence_command_records_nothing():
+    sprites, _ = await run([into_agent, "e"])
+    assert acted(sprites) == []
+
+
 async def test_C_copies_what_the_screen_shows(monkeypatch):
     copied = []
     monkeypatch.setattr(Wisp, "copy_to_clipboard", lambda self, text: copied.append(text))
     monkeypatch.setattr("wisp.app.shutil.which", lambda name: None)
 
     async def reply(app, pilot):
-        app.screen.query_one("#result-list").highlighted = 1
+        await pilot.press("1")
+        panel(app).query_one("#result-list").highlighted = 1
         await pilot.press("C", "enter")
         await pilot.pause()
     await run(["C", into_agent, reply, "C"])
@@ -439,24 +537,23 @@ def find_step(query):
 async def test_search_opens_an_agent():
     async def agent(app, pilot):
         await find(app, pilot, "write docs")
-        app.seen = [screen_name(app), app.screen.target.box.id]
+        app.seen = [screen_name(app), target(app)]
     _, seen = await run([agent], inspect=lambda app: app.seen)
-    assert seen == ["AgentScreen", OFF]
+    assert seen == ["Screen", OFF]
 
 
-async def test_search_offers_a_shell_for_every_agent():
+async def test_search_offers_a_console_for_every_agent():
     _, texts = await run([], inspect=lambda app: [text for text, _, _ in app.entries()])
-    assert f"shell {BOX}" in texts and f"shell {OFF}" in texts
+    assert f"console {BOX}" in texts and f"console {OFF}" in texts
 
 
 async def test_the_palette_offers_the_agent_commands_that_fit():
     def names(app):
         return [text for text, _, _ in app.entries()]
-    _, home = await run([], inspect=names)
     _, working = await run([into_agent], inspect=names)
     _, waiting = await run([into_agent], sprites=FakeSprites(IDLE), inspect=names)
-    assert "new agent" in home and "approve" not in home
-    assert {"steer", "stop", "feedback", "shell", "logs", "close"} <= set(working)
+    assert "new agent" in working and "refresh" not in working
+    assert {"steer", "stop", "feedback", "console", "logs", "destroy"} <= set(working)
     assert "approve" not in working
     assert {"approve", "deny", "continue"} <= set(waiting) and "steer" not in waiting
 

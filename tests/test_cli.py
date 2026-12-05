@@ -124,3 +124,19 @@ def test_setup_comes_from_the_flag_or_the_order_file(tmp_path):
 def test_a_missing_setup_script_fails_before_any_agent(tmp_path):
     code, orders, out = run(["--setup", str(tmp_path / "gone.sh"), "go"])
     assert code == 2 and orders == [] and "gone.sh" in out
+
+
+def test_the_configs_repo_defaults_fill_what_an_order_leaves_out(tmp_path):
+    (tmp_path / "claimdet.sh").write_text("bundle install")
+    defaults = {"ianparo/claimdet": (str(tmp_path / "claimdet.sh"), "bin/dev", "npx playwright test")}
+    sprites = FakeSprites()
+    args = parser().parse_args(["agent", "--repo", "ianparo/claimdet", "go"])
+    start_agents(args, lambda: sprites, Streams(out=io.StringIO(), err=io.StringIO()),
+                 defaults=lambda repo: defaults.get(repo, ("", "", "")))
+    first = sprites.orders[0]
+    assert (first.setup, first.serve, first.evidence) == (
+        "bundle install", "bin/dev", "npx playwright test")
+    args = parser().parse_args(["agent", "--repo", "ianparo/claimdet", "--serve", "make up", "go"])
+    start_agents(args, lambda: sprites, Streams(out=io.StringIO(), err=io.StringIO()),
+                 defaults=lambda repo: defaults.get(repo, ("", "", "")))
+    assert sprites.orders[1].serve == "make up"  # the flag wins

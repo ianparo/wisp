@@ -311,3 +311,38 @@ def test_a_github_token_sets_up_git_before_the_clone(client, tmp_path):
 def test_no_github_token_skips_git_setup(sprites, client):
     sprites.start_agent(Order("go", repo="tacoda/wisp"))
     assert "setup-git" not in script_run(client, "gh repo clone")[2][-1]
+
+
+def test_serve_runs_the_command_in_the_repo_on_port_8080(sprites, client):
+    sprites.serve("wisp-a", "npm run dev -- --host 0.0.0.0")
+    script = script_run(client, "serve.sh")[3]["WISP_FILE_0"]
+    assert 'cd "$HOME/wisp"' in script and "export PORT=8080" in script
+    assert "exec bash -c 'npm run dev -- --host 0.0.0.0' >> ~/.wisp/serve.log" in script
+    [created] = services(client, "create_service")
+    assert created[2] == ("wisp-app", "bash", ["-l", "/home/sprite/.wisp/serve.sh"])
+    assert created[3] == {"http_port": 8080}
+    assert services(client, "start_service")
+
+
+def test_the_ledger_keeps_each_agents_serve_command(sprites):
+    name, _ = sprites.start_agent(Order("go", serve="bin/dev"))
+    assert load_ledger(sprites.ledger_path)[name]["serve"] == "bin/dev"
+
+
+def test_evidence_runs_in_the_repo_against_the_served_app(sprites, client):
+    client.exit_code = 1  # a failing suite still leaves its evidence
+    assert sprites.evidence("wisp-a", "npx playwright test") == 1
+    [run] = [c for c in services(client, "run") if "EVIDENCE_DIR" in c[2][-1]]
+    script = run[2][-1]
+    assert script.startswith("rm -rf ~/.wisp/evidence && mkdir -p ~/.wisp/evidence")
+    assert 'cd "$HOME/wisp"' in script and 'BASE_URL="http://localhost:8080"' in script
+    assert "bash -c 'npx playwright test' > ~/.wisp/evidence.log" in script
+    assert run[3] == {"CLAUDE_CODE_OAUTH_TOKEN": "tok"}
+
+
+def test_evidence_files_are_listed_as_evidence(sprites, client):
+    client.stdout = ("evidence\t/home/sprite/.wisp/evidence/home.png\n"
+                     "image\t/tmp/shot.png\n")
+    found = sprites.artifacts("wisp-a")
+    assert [(a.kind, a.title) for a in found] == [("evidence", ".wisp/evidence/home.png"),
+                                                  ("image", "/tmp/shot.png")]

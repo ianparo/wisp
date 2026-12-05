@@ -1,7 +1,7 @@
 """The inbox: everything that needs you, oldest first.
 
 An item leaves by itself when its cause clears, or when you dismiss it. Each
-item's key names the exact thing it is about (this turn, this issue), so a dismissal never hides the next one.
+item's key names the exact turn it is about, so a dismissal never hides the next one.
 """
 
 import json
@@ -20,7 +20,7 @@ OLDEST = datetime.min.replace(tzinfo=None)
 @dataclass(frozen=True)
 class Item:
     key: str
-    kind: str  # asks, waiting, error
+    kind: str  # asks or waiting
     text: str
     box_id: str | None = None  # the agent's sprite, when the item is about one
     at: datetime | None = None
@@ -38,13 +38,8 @@ def turn_item(pick: Pick) -> Item | None:
     return Item(f"turn:{pick.box.id}:{agent.id}:{turn}", kind, text, pick.box.id, newest)
 
 
-def issue_item(pick: Pick) -> Item | None:
-    issue = pick.box.issue
-    return Item(f"issue:{pick.box.id}:{issue}", "error", issue, pick.box.id) if issue else None
-
-
 def all_items(fleet) -> list[Item]:
-    found = [item for pick in fleet for item in (turn_item(pick), issue_item(pick)) if item]
+    found = [item for pick in fleet if (item := turn_item(pick))]
     return sorted(found, key=lambda i: i.at.replace(tzinfo=None) if i.at else OLDEST)
 
 

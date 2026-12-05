@@ -64,3 +64,22 @@ def test_agents_get_the_gh_accounts_token_unless_env_names_one(monkeypatch, gh_a
     assert "GH_TOKEN" not in Settings(gh_user="none").agent_env()  # gh has no token
     monkeypatch.setenv("GH_TOKEN", "mine")
     assert Settings(env=("GH_TOKEN",)).agent_env()["GH_TOKEN"] == "mine"
+
+
+def test_a_repo_table_sets_its_own_setup_serve_and_evidence(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('setup = "base.sh"\nserve = "npm start"\nevidence = "npm run shots"\n'
+                    '[repo."ianparo/claimdet"]\nsetup = "claimdet.sh"\nserve = "bin/dev"\n'
+                    'evidence = "npx playwright test"\n')
+    settings = load(path)
+    assert settings.defaults_for("ianparo/claimdet") == (
+        "claimdet.sh", "bin/dev", "npx playwright test")
+    assert settings.defaults_for("tacoda/other") == ("base.sh", "npm start", "npm run shots")
+    assert Settings().defaults_for("x/y") == ("", "", "")
+
+
+def test_unknown_keys_in_a_repo_table_are_rejected(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('[repo."a/b"]\nport = 3000\n')
+    with pytest.raises(ValueError, match="unknown keys for a/b: port"):
+        load(path)

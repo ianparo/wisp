@@ -45,7 +45,6 @@ class Box:
     state: str
     live: bool  # can run agents right now
     details: tuple[tuple[str, object], ...] = ()
-    issue: str | None = None  # why it needs a person: an error, degraded health, failed setup
     labels: dict[str, str] = field(default_factory=dict)  # what Wisp recorded about its agent
 
 
@@ -102,6 +101,8 @@ class Order:
     model: str = ""
     repo: str = ""
     setup: str = ""  # a shell script, run in the repo before the agent starts
+    serve: str = ""  # the command that runs the project on port 8080, for UAT
+    evidence: str = ""  # the command that records screenshots, videos, or reports
 
     @property
     def folder(self) -> str:

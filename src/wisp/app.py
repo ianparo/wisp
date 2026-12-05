@@ -15,12 +15,10 @@ from functools import partial
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.command import CommandPalette
 from textual.widgets import Footer, Header
 
 from wisp.agent_form import AgentForm
-from wisp.agent_view import AgentScreen
-from wisp.checkpoints_view import CheckpointsScreen
+from wisp.artifacts_pane import ArtifactsPane
 from wisp.config import Settings
 from wisp.console import Console
 from wisp.core import Box, Order, error_text
@@ -52,10 +50,9 @@ class Wisp(App):
     .metric { width: 1fr; height: 5; border: round $panel-lighten-2; text-align: center;
               content-align: center middle; }
     #inbox { height: auto; max-height: 12; border: round $warning; }
-    #agents { height: 1fr; border: round $panel-lighten-2; }
-    #agent-info { height: 1; padding: 0 1; }
-    #tabs { height: 1fr; }
-    #tabs OptionList { height: 1fr; border: none; }
+    #main { height: 1fr; }
+    #agents { width: 40%; height: 1fr; border: round $panel-lighten-2; }
+    #details { width: 1fr; height: 1fr; }
     #result { width: 90%; height: 85%; padding: 1 2; background: $panel; border: tall $accent; }
     ResultScreen { align: center middle; }
     Ask, Confirm { align: center middle; }
@@ -73,7 +70,6 @@ class Wisp(App):
         Binding("n", "new_agent", "New agent"),
         Binding("C", "copy", "Copy"),
         Binding("slash", "command_palette", "Find"),
-        Binding("g", "refresh", "Refresh"),
         Binding("q", "quit", "Quit"),
     ]
 
@@ -87,11 +83,10 @@ class Wisp(App):
         self.dismissed = load_dismissed(DISMISSED_PATH)
         self.fleet: list[Pick] = []  # one per sprite, from the last refresh
         self.results: dict[str, tuple] = {}  # agent id -> ((prompts, running), its results)
-        self.views: dict[str, AgentScreen] = {}  # sprite id -> its agent's view, kept
 
     def compose(self) -> ComposeResult:
         yield Header()
-        yield Dashboard(id="dashboard")
+        yield Dashboard(self.sprites, id="dashboard")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -100,8 +95,8 @@ class Wisp(App):
         self.set_interval(self.poll_seconds, self.reload)
 
     def on_unmount(self) -> None:
-        for view in self.views.values():
-            view.close()
+        for dashboard in self.query(Dashboard):  # gone already if the app failed to start
+            dashboard.close()
 
     # Loading
 
@@ -144,13 +139,10 @@ class Wisp(App):
             self.call_from_thread(self._show_fleet, [self._pick_for(box) for box in boxes])
 
     def _show_fleet(self, fleet: list[Pick]) -> None:
-        """New data everywhere: Home, and every agent view."""
+        """New data on Home: the agent list, the panels, and the inbox."""
         self.fleet = fleet
         self.query_one(Dashboard).show(fleet)
         self.refresh_inbox()
-        for pick in fleet:
-            if view := self.views.get(pick.box.id):
-                view.update(pick)
 
     # The inbox: what needs you, on top of Home
 
@@ -180,13 +172,13 @@ class Wisp(App):
         return None
 
     def action_next_inbox(self) -> None:
-        """Open the next agent with something in the inbox."""
+        """Highlight the next agent with something in the inbox."""
         here = self._pick()
         current = here.box.id if here else None
         found = next((i for i in self.query_one(Dashboard).items
                       if i.box_id and i.box_id != current), None)
         if found:
-            self.open_agent(found.box_id)
+            self.query_one(Dashboard).select(found.box_id)
         else:
             self.notify("Nothing else in the inbox.")
 
@@ -200,35 +192,22 @@ class Wisp(App):
         if item.box_id:
             self.open_agent(item.box_id)
 
-    # Screens
-
-    def on_dashboard_opened(self, message: Dashboard.Opened) -> None:
-        self.open_agent(message.pick.box.id)
-
-    def open_agent(self, box_id: str) -> AgentScreen | None:
-        """Open an agent's view, made once and kept, so its shell lives while you're away."""
-        pick = next((p for p in self.fleet if p.box.id == box_id), None)
-        if pick is None:
-            return None
-        if box_id not in self.views:
-            self.views[box_id] = AgentScreen(pick, self.sprites)
-            self.install_screen(self.views[box_id], name=f"agent-{box_id}")
-        while len(self.screen_stack) > 1:
-            self.pop_screen()
-        self.push_screen(f"agent-{box_id}")
-        return self.views[box_id]
+    def open_agent(self, box_id: str):
+        """Highlight the agent and put focus on its results."""
+        panel = self.query_one(Dashboard).select(box_id)
+        if panel:
+            self.call_after_refresh(panel.focus_results)
+        return panel
 
     def entries(self) -> list[tuple[str, str, object]]:
-        """What search offers: the commands for the agent on screen, the global commands,
-        every agent, and a shell for every agent whose sprite is up."""
-        under = self.screen_stack[-2] if isinstance(self.screen, CommandPalette) else self.screen
-        found = under.commands() if isinstance(under, AgentScreen) else []
-        found += [("new agent", "start an agent with its own sprite (n)", self.action_new_agent),
-                  ("refresh", "fetch everything again (g)", self.action_refresh)]
+        """What search offers: the highlighted agent's commands, the global commands, every
+        agent, and a shell for every agent."""
+        found = self.query_one(Dashboard).commands()
+        found.append(("new agent", "start an agent with its own sprite (n)", self.action_new_agent))
         for pick in self.fleet:
             text = search_text(pick) if pick.agent else f"sprite {pick.box.name}"
             found.append((text, "open", partial(self.open_agent, pick.box.id)))
-            found.append((f"shell {pick.box.name}", "a shell inside Wisp",
+            found.append((f"console {pick.box.name}", "the sprite's console inside Wisp",
                               partial(self.open_shell, pick.box.id)))
         return found
 
@@ -237,7 +216,7 @@ class Wisp(App):
             self.call_after_refresh(self.action_shell)
 
     def action_copy(self) -> None:
-        """Copy what the screen is showing: a reply, an artifact, a log, or an id."""
+        """Copy what has focus: a reply, an artifact, a log, or the highlighted sprite's name."""
         source = self.screen if hasattr(self.screen, "copy_text") else self.query_one(Dashboard)
         text = source.copy_text()
         if not text:
@@ -251,8 +230,8 @@ class Wisp(App):
     # The target
 
     def _pick(self) -> Pick | None:
-        """The agent on screen, with its sprite. Home has none."""
-        return self.screen.target if isinstance(self.screen, AgentScreen) else None
+        """The highlighted agent, with its sprite."""
+        return self.query_one(Dashboard).target()
 
     def _agent(self) -> Pick | None:
         pick = self._pick()
@@ -282,18 +261,15 @@ class Wisp(App):
         """Send the agent a message: a new turn. A sleeping sprite wakes for it."""
         self._act(done, self.sprites.prompt, pick.box.id, pick.agent, text)
 
-    def action_refresh(self) -> None:
-        self.reload()
-
     def action_new_agent(self) -> None:
         """A new agent, with its own new sprite: repo, model, prompt."""
         def start(order: Order | None) -> None:
             if order:
                 self.last = replace(self.last, model=order.model)
-                self.notify("Starting an agent. Its sprite is being made, which takes a moment.")
+                self.notify("Creating a sprite for the agent, which takes a moment.")
                 self._act("Agent started", self.sprites.start_agent, order)
-        self.push_screen(AgentForm("New agent", self.last, self.repos, self.settings.setup or ""),
-                         start)
+        form = AgentForm("New agent", self.last, self.repos, self.settings.defaults_for)
+        self.push_screen(form, start)
 
     def action_stop_agent(self) -> None:
         if p := self._agent():
@@ -332,7 +308,7 @@ class Wisp(App):
 
     @work(thread=True)
     def action_close_agent(self) -> None:
-        """Close the agent: its sprite is deleted, and with it anything not pushed."""
+        """Destroy the agent's sprite, and with it anything not pushed."""
         pick = self.call_from_thread(self._pick)
         if not pick:
             return
@@ -341,32 +317,68 @@ class Wisp(App):
             ok, items = self._call(self.sprites.artifacts, pick.box.id)
             changed = [a.title for a in items if a.kind == "diff"] if ok else []
         warning = f"\n\nUnpushed changes in: {', '.join(changed)}." if changed else ""
-        question = f"Close this agent? Its sprite {pick.box.name} is deleted for good.{warning}"
-        dialog = Confirm(question, "Close agent")
+        question = (f"Destroy sprite {pick.box.name}? The agent and everything on the sprite "
+                    f"are gone for good.{warning}")
+        dialog = Confirm(question, "Destroy sprite")
         self.call_from_thread(self.push_screen, dialog, lambda yes: yes and self._close(pick))
 
     def _close(self, pick: Pick) -> None:
-        self._act(f"Closed. Deleting {pick.box.name}", self.sprites.delete, pick.box.id)
-        self.pop_screen()
-        self.uninstall_screen(f"agent-{pick.box.id}")
-        self.views.pop(pick.box.id).close()
+        self._act(f"Destroying {pick.box.name}", self.sprites.delete, pick.box.id)
+        self.query_one(Dashboard).drop(pick.box.id)
 
     @work(thread=True)
     def action_shell(self) -> None:
-        """The Shell tab: `sprite console` on the agent's sprite, inside Wisp."""
-        pick, view = self.call_from_thread(lambda: (self._pick(), self.screen))
+        """The Console tab: `sprite console` on the agent's sprite, inside Wisp."""
+        pick, view = self.call_from_thread(lambda: (self._pick(), self.query_one(Dashboard).panel()))
         if not pick:
             return
         if view.console():
             self.call_from_thread(view.show_shell)
             return
-        console = Console(self.sprites.shell(pick.box.id), f"shell {pick.box.name}")
+        console = Console(self.sprites.shell(pick.box.id), f"console {pick.box.name}")
         self.call_from_thread(view.attach, console)
 
-    def action_checkpoints(self) -> None:
-        """The agent's checkpoints: save its sprite's state, or roll it back."""
-        if pick := self._pick():
-            self.push_screen(CheckpointsScreen(pick.box.id))
+    def action_serve(self) -> None:
+        """Run the agent's project on its sprite, for UAT at the sprite's URL."""
+        if not (pick := self._pick()):
+            return
+        labels = pick.box.labels
+        command = labels.get("wisp/serve") or self.settings.serve_for(labels.get("wisp/repo", ""))
+        if not command:
+            self.notify("No serve command. Set serve in the config, for all repos or this one.",
+                        severity="warning")
+            return
+        self._act("Serving on port 8080. o opens the sprite's URL.", self.sprites.serve,
+                  pick.box.id, command)
+
+    def action_evidence(self) -> None:
+        """Record evidence on the agent's sprite: screenshots, videos, or reports."""
+        if not (pick := self._pick()):
+            return
+        labels = pick.box.labels
+        command = (labels.get("wisp/evidence")
+                   or self.settings.evidence_for(labels.get("wisp/repo", "")))
+        if not command:
+            self.notify("No evidence command. Set evidence in the config, for all repos or "
+                        "this one.", severity="warning")
+            return
+        self.notify("Recording evidence. Serve the project first (u) if it tests the app.")
+        self._record_evidence(pick, command)
+
+    @work(thread=True, group="evidence")
+    def _record_evidence(self, pick: Pick, command: str) -> None:
+        ok, code = self._call(self.sprites.evidence, pick.box.id, command)
+        if not ok:
+            return
+        result = "Evidence recorded." if code == 0 else f"Evidence command exited {code}."
+        self.call_from_thread(self.notify, f"{result} v lists it, l shows its output.",
+                              severity="information" if code == 0 else "warning")
+        self.call_from_thread(self._relist_artifacts, pick.box.id)
+
+    def _relist_artifacts(self, box_id: str) -> None:
+        for pane in self.query(f"#agent-{box_id} ArtifactsPane").results(ArtifactsPane):
+            if pane.loaded:
+                pane.action_refresh_list()
 
     @work(thread=True)
     def action_desktop(self) -> None:

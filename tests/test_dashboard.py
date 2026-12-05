@@ -1,8 +1,8 @@
 from datetime import UTC, datetime, timedelta
 
 from wisp.core import Agent, Box, Result
-from wisp.dashboard import agent_row, metrics, result_rows, status
-from wisp.view import Pick
+from wisp.dashboard import agent_row, metrics
+from wisp.view import Pick, result_rows, status
 
 NOW = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
 UP = Box("b1", "agent-fix", "ready", live=True, labels={"wisp/repo": "tacoda/wisp"})
@@ -14,21 +14,19 @@ def agent(running, reply=""):
     return Agent("a1", "claude", None, running=running, preview="Fix the test", results=results)
 
 
-def test_metrics_count_working_inbox_and_awake():
+def test_metrics_count_working_inbox_and_running():
     fleet = [Pick(Box("b1", "x", "running", live=True), agent(True)),
              Pick(ASLEEP, agent(False)), Pick(Box("b3", "y", "cold", live=False))]
     assert metrics(fleet, inbox=2) == [("agents working", "1"), ("in inbox", "2"),
-                                       ("sprites awake", "1")]
+                                       ("sprites running", "1")]
 
 
 def test_status_says_the_most_urgent_thing():
-    broken = Box("b1", "x", "error", live=False, issue="error: boom")
-    assert status(Pick(broken, agent(True)), NOW).plain == "▲ error: boom"
     assert status(Pick(UP, agent(True)), NOW).plain == "● working"
     assert status(Pick(UP, agent(False, "Ship it?")), NOW).plain == "? asks"
     assert status(Pick(UP, agent(False, "Done.")), NOW).plain == "○ waiting"
-    assert status(Pick(ASLEEP, agent(False)), NOW).plain == "○ waiting, asleep"
-    assert status(Pick(ASLEEP, agent(False, "Ship it?")), NOW).plain == "? asks, asleep"
+    assert status(Pick(ASLEEP, agent(False)), NOW).plain == "○ waiting, cold"
+    assert status(Pick(ASLEEP, agent(False, "Ship it?")), NOW).plain == "? asks, cold"
     assert status(Pick(ASLEEP), NOW).plain == "■ cold, no agent"
 
 

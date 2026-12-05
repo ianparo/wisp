@@ -33,12 +33,6 @@ def test_a_dismissed_turn_comes_back_when_the_next_turn_ends():
     assert kinds(later) == [("waiting", "b1")]
 
 
-def test_a_sprite_issue_lands_once_per_issue():
-    broken = Box("b3", "agent-c", "error", live=False, issue="setup failed: clone")
-    [item] = inbox_items([Pick(broken)])
-    assert (item.kind, item.text) == ("error", "setup failed: clone")
-
-
 def test_the_inbox_is_oldest_first():
     newer = turn_over("Done.", T0 + timedelta(minutes=9), Box("b9", "agent-z", "ready", live=True))
     older = turn_over("Ship it?", T0)

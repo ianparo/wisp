@@ -1,8 +1,8 @@
-"""Checkpoints: saved states of one agent's sprite.
+"""Checkpoints: saved states of one agent's sprite, as a tab in its panel.
 
-`S` in an agent's view opens this list. `n` saves the sprite's state now, and
-Enter restores the highlighted checkpoint after you confirm, which rolls the
-sprite's disk back: files, repos, the agent's log, and Claude's session.
+`S` shows this tab. `n` saves the sprite's state now, and Enter restores the
+highlighted checkpoint after you confirm, which rolls the sprite's disk back:
+files, repos, the agent's log, and Claude's session.
 """
 
 from datetime import UTC, datetime
@@ -11,12 +11,12 @@ from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.screen import Screen
-from textual.widgets import Footer, Header, OptionList
+from textual.containers import Vertical
+from textual.widgets import OptionList
 
 from wisp.core import Checkpoint
-from wisp.dashboard import fill
 from wisp.dialogs import Ask, Confirm
+from wisp.view import fill
 
 
 def age_text(created: datetime | None, now: datetime) -> str:
@@ -36,29 +36,29 @@ def checkpoint_row(checkpoint: Checkpoint, now: datetime) -> Text:
                          (f"  {age_text(checkpoint.created, now)}", "dim"))
 
 
-class CheckpointsScreen(Screen):
-    BINDINGS = [Binding("escape", "app.pop_screen", "Back"),
-                Binding("n", "save", "Save now"),
-                Binding("g", "load", "Refresh")]
+class CheckpointsPane(Vertical):
+    DEFAULT_CSS = "CheckpointsPane { height: 1fr; }"
+    BINDINGS = [Binding("n", "save", "Save checkpoint"),
+                Binding("f5", "refresh", "Refresh checkpoints")]
 
-    def __init__(self, name: str):
+    def __init__(self, sprite: str):
         super().__init__()
-        self.sprite = name
+        self.sprite = sprite
         self.items: list[Checkpoint] = []
+        self.loaded = False
+        self.border_subtitle = "Enter restores one · n saves now · F5 refresh"
 
     def compose(self) -> ComposeResult:
-        yield Header()
         yield OptionList(id="checkpoint-list")
-        yield Footer()
 
-    def on_mount(self) -> None:
-        panel = self.query_one(OptionList)
-        panel.border_title = f"Checkpoints of {self.sprite} · Enter restores one · n saves now"
-        panel.focus()
-        self.action_load()
+    def load(self) -> None:
+        """List the checkpoints the first time they're shown. F5 lists them again."""
+        if not self.loaded:
+            self.loaded = True
+            self.action_refresh()
 
     @work(thread=True, group="checkpoints")
-    def action_load(self) -> None:
+    def action_refresh(self) -> None:
         ok, found = self.app._call(self.app.sprites.checkpoints, self.sprite)
         if ok:
             self.app.call_from_thread(self.show, found)
@@ -82,7 +82,7 @@ class CheckpointsScreen(Screen):
         ok, _ = self.app._call(self.app.sprites.save_checkpoint, self.sprite, comment)
         if ok:
             self.app.call_from_thread(self.notify, "Checkpoint saved.")
-            self.app.call_from_thread(self.action_load)
+            self.app.call_from_thread(self.action_refresh)
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()

@@ -32,6 +32,11 @@ LABEL = "wisp"  # set on create, so the sprite says who made it
 PREFIX = "wisp-"
 HOME = "/home/sprite"  # the default sprite user's home
 SERVICE = "wisp-agent"
+APP = "wisp-app"  # the project, served for UAT
+APP_PORT = 8080  # the port the sprite's URL reaches
+SERVE_LOG = "~/.wisp/serve.log"
+EVIDENCE_LOG = "~/.wisp/evidence.log"
+EVIDENCE_TIMEOUT_SECONDS = 1800  # browser test suites run long
 LOG = "~/.wisp/log.jsonl"  # the conversation: Wisp's lines and Claude's stream-json
 RUN_LOG = "~/.wisp/run.log"  # setup output and Claude's stderr
 LEDGER_PATH = STATE / "agents.json"
@@ -85,8 +90,8 @@ DIFF_SCRIPT = r"""for d in REPOS; do
   [ -n "$status" ] && echo "$status"
   git -C "$d" --no-pager diff "$base"
 done""".replace("BASE", BASE)
-# Tab-separated `kind<TAB>path` lines: changed repos and their changed files, then
-# images from the last day under ~ and /tmp.
+# Tab-separated `kind<TAB>path` lines: changed repos and their changed files, the
+# evidence files, then images from the last day under ~ and /tmp.
 LIST_SCRIPT = r"""for d in ~/*/; do
   [ -d "$d.git" ] || continue
   BASE
@@ -96,11 +101,26 @@ LIST_SCRIPT = r"""for d in ~/*/; do
     while read -r f; do printf 'file\t%s/%s\n' "${d%/}" "$f"; done
 done
 find ~ /tmp -maxdepth 4 -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.gif' \
-  -o -iname '*.webp' \) -mmin -1440 -not -path '*/.git/*' -not -path '*/node_modules/*' 2>/dev/null |
-  head -50 | while read -r f; do printf 'image\t%s\n' "$f"; done""".replace("BASE", BASE)
+  -o -iname '*.webp' \) -mmin -1440 -not -path '*/.git/*' -not -path '*/node_modules/*' -not -path '*/.wisp/*' 2>/dev/null |
+  head -50 | while read -r f; do printf 'image\t%s\n' "$f"; done
+find ~/.wisp/evidence -type f 2>/dev/null | sort | head -200 |
+  while read -r f; do printf 'evidence\t%s\n' "$f"; done""".replace("BASE", BASE)
 # Write private files from exec env, which Sprites doesn't keep: each WISP_FILE_N
 # variable becomes the file at the Nth path, readable only by the sprite user.
 WRITE_SCRIPT = 'umask 077; mkdir -p ~/.wisp; printf "%s" "$WISP_FILE_{n}" > {path}'
+# The serve command runs in the repo with PORT set. A service comes back when the
+# sprite wakes, so the sprite's URL wakes the app with it.
+SERVE_SCRIPT = """cd "$HOME/{folder}" 2>/dev/null || cd ~
+export PORT={port}
+exec bash -c {command} >> ~/.wisp/serve.log 2>&1
+"""
+# The evidence command runs in the repo. It writes its screenshots, videos, and
+# reports to EVIDENCE_DIR, and BASE_URL is the project `serve` runs on the sprite.
+EVIDENCE_SCRIPT = """rm -rf ~/.wisp/evidence && mkdir -p ~/.wisp/evidence
+cd "$HOME/{folder}" 2>/dev/null || cd ~
+export EVIDENCE_DIR="$HOME/.wisp/evidence" BASE_URL="http://localhost:{port}" PORT={port}
+bash -c {command} > ~/.wisp/evidence.log 2>&1
+"""
 HOME_PREFIX = re.compile(r"^/home/[^/]+/")
 TOOL_ARGS = ("command", "file_path", "path", "pattern", "url", "query")
 
@@ -126,7 +146,8 @@ def save_ledger(path: Path, ledger: dict[str, dict]) -> None:
 
 
 def record_of(order: Order) -> dict:
-    return {"task": order.prompt.splitlines()[0][:200], "repo": order.repo, "model": order.model}
+    return {"task": order.prompt.splitlines()[0][:200], "repo": order.repo, "model": order.model,
+            "serve": order.serve, "evidence": order.evidence}
 
 
 def labels_of(record: dict) -> dict[str, str]:
@@ -325,6 +346,44 @@ class Sprites:
         """Setup output and Claude's stderr, newest last."""
         return self._read(name, RUN_LOG)
 
+    def serve_log(self, name: str) -> str:
+        """What the served project printed, newest last."""
+        return self._read(name, SERVE_LOG)
+
+    def evidence_log(self, name: str) -> str:
+        """What the last evidence run printed."""
+        return self._read(name, EVIDENCE_LOG)
+
+    def evidence(self, name: str, command: str) -> int:
+        """Run the evidence command in the repo, and return its exit code.
+
+        Each run replaces the last run's evidence. A failing suite still leaves its
+        screenshots and reports, so a nonzero exit code is a result, not an error.
+        """
+        script = EVIDENCE_SCRIPT.format(folder=self._repo_folder(name), port=APP_PORT,
+                                        command=shlex.quote(command))
+        result = self.client.sprite(name).run("bash", "-lc", script, capture_output=True,
+                                              timeout=EVIDENCE_TIMEOUT_SECONDS, env=self.env)
+        return result.returncode
+
+    def _repo_folder(self, name: str) -> str:
+        repo = load_ledger(self.ledger_path).get(name, {}).get("repo", "")
+        return repo.split("/")[-1] if repo else ""
+
+    def serve(self, name: str, command: str) -> None:
+        """Run the project for UAT: the command, in the repo, as a service on port 8080.
+
+        Serving again restarts it with the newest command.
+        """
+        script = SERVE_SCRIPT.format(folder=self._repo_folder(name), port=APP_PORT,
+                                     command=shlex.quote(command))
+        self._write(name, {"~/.wisp/serve.sh": script})
+        sprite = self.client.sprite(name)
+        if any(s.name == APP for s in sprite.list_services()):
+            sprite.delete_service(APP)
+        sprite.create_service(APP, "bash", ["-l", f"{HOME}/.wisp/serve.sh"], http_port=APP_PORT)
+        sprite.start_service(APP)
+
     def start_agent(self, order: Order) -> tuple[str, str]:
         """A new agent with its own new sprite: this task, repo, and model.
 
@@ -399,11 +458,11 @@ class Sprites:
     # Reading the sprite
 
     def artifacts(self, name: str) -> list[Artifact]:
-        """Changed repos and files, and recent images, found by one shell call."""
+        """Changed repos and files, evidence, and recent images, found by one shell call."""
         rows = [line.partition("\t")[::2] for line in self._bash(name, LIST_SCRIPT).splitlines()]
         images = {path for kind, path in rows if kind == "image"}
         return [Artifact(kind, HOME_PREFIX.sub("", path), path) for kind, path in rows
-                if kind in ("diff", "file", "image") and path
+                if kind in ("diff", "file", "image", "evidence") and path
                 and not (kind == "file" and path in images)]  # an image is listed once
 
     def diff(self, name: str, repo: str | None = None) -> str:

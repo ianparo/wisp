@@ -10,7 +10,7 @@ from typing import TextIO
 
 from wisp.config import load
 from wisp.core import Order, error_text
-from wisp.orders import from_args
+from wisp.orders import from_args, with_defaults
 from wisp.sprites import Sprites
 
 MAX_PARALLEL = 8
@@ -36,7 +36,12 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument("--repo", help="owner/name or GitHub URL, cloned to ~/name")
     a.add_argument("--model", help="Claude model (default: Claude's default)")
     a.add_argument("--setup", metavar="SCRIPT",
-                   help="script run in the repo on each new sprite (default: setup in the config)")
+                   help="script run in the repo on each new sprite (default: the config's, for the repo)")
+    a.add_argument("--serve", metavar="COMMAND",
+                   help="command that runs the project on $PORT 8080, for UAT (default: the config's)")
+    a.add_argument("--evidence", metavar="COMMAND",
+                   help="command that writes screenshots or reports to $EVIDENCE_DIR "
+                        "(default: the config's)")
     a.add_argument("--orders", metavar="FILE.toml",
                    help="start an agent for every [[order]] in the file; flags become defaults")
     return root
@@ -61,11 +66,12 @@ class Streams:
     stdin: TextIO = field(default_factory=lambda: sys.stdin)
 
 
-def start_agents(args, connect, io: Streams | None = None) -> int:
-    """Read and check every order, then run them in parallel."""
+def start_agents(args, connect, io: Streams | None = None,
+                 defaults=lambda repo: ("", "", "")) -> int:
+    """Read and check every order, fill in the config's defaults, then run them in parallel."""
     io = io or Streams()
     try:
-        orders = from_args(args, io.stdin)
+        orders = [with_defaults(order, defaults) for order in from_args(args, io.stdin)]
         sprites = connect()
     except (ValueError, OSError) as error:
         print(f"wisp: {error}", file=io.err)
@@ -85,8 +91,7 @@ def main(argv: list[str] | None = None) -> None:
     except (ValueError, OSError) as error:
         sys.exit(f"wisp: {error}")
     if args.command == "agent":
-        args.setup = args.setup or settings.setup
-        sys.exit(start_agents(args, settings.connect))
+        sys.exit(start_agents(args, settings.connect, defaults=settings.defaults_for))
     try:
         sprites = settings.connect()
     except ValueError as error:
