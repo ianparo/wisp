@@ -117,9 +117,8 @@ sprites running), then the inbox, then the agent list on the left. The highlight
 sits beside the list.
 
 **The inbox** sits on top, oldest first, and hides when it's empty. It holds each agent whose
-turn is over, whether it asks a question or waits. With the inbox highlighted, `y` approves, `d`
-denies, `p` sends feedback, `Enter` highlights the agent and goes to its results, and `x`
-dismisses the item. An item also leaves by itself when the agent starts its next turn. A
+turn is over, whether it asks a question or waits. With the inbox highlighted, `p` prompts the agent,
+`Enter` highlights the agent and goes to its results, and `x` dismisses the item. An item also leaves by itself when the agent starts its next turn. A
 dismissal lasts until the next turn, and Wisp keeps it in `~/.local/state/wisp/inbox.json`, so it
 survives a restart.
 
@@ -147,11 +146,8 @@ their own keys. The footer shows only the keys that fit what the agent is doing:
 
 | Key | Action | Shown |
 |---|---|---|
-| `y` / `d` | Approve or deny. Deny asks for an optional reason. | when its turn is over |
-| `r` | Continue it | when its turn is over |
-| `t` | Steer it | while it works |
-| `s` | Stop it | while it works |
-| `p` | Send it feedback | always |
+| `p` | Prompt it: a follow-up, or a steer while it works | always |
+| `s` | Stop its turn | while it works |
 | `c` | Open its sprite's console | always |
 | `v` / `l` / `S` | Go to Artifacts, Logs, or Checkpoints | always |
 | `u` | Serve the project for UAT | always |
@@ -165,13 +161,12 @@ their own keys. The footer shows only the keys that fit what the agent is doing:
 
 Each agent keeps its own panel, so its console keeps running while you look at another agent.
 
-Approving and denying are replies, because Claude has no approval gate here. `y` sends "Approved.
-Go ahead.", and `d` sends "Denied. Don't do that." plus your reason. `p` sends whatever you type.
-Each reply starts a new turn.
+A prompt starts a new turn that continues the conversation, and its reply shows in Results. To
+approve the work, prompt the agent to open a pull request. To reject it, stop the turn (`s`) or
+destroy the sprite (`x`).
 
-Sprites can't add text to a running turn. So steering stops the turn and starts a new one with
-your text. **The message bar** sends a message on `Enter`, or steers the agent if it's mid-turn.
-`F8` stops the turn.
+Sprites can't add text to a running turn. So a prompt sent mid-turn stops the turn and starts a
+new one with your text. **The message bar** does the same on `Enter`, and `F8` stops the turn.
 
 **Results** lists every reply the agent wrote, newest first. `Enter` opens one whole.
 

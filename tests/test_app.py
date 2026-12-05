@@ -224,9 +224,9 @@ async def test_home_shows_inbox_keys_only_while_the_inbox_has_focus():
         app.query_one("#agents").focus()
     _, inbox_keys = await run([into_inbox], inspect=footer)
     _, keys = await run([agents], inspect=footer)
-    assert {"y", "d", "p", "x", "n", "q"} <= inbox_keys
-    assert {"n", "C", "q", "t", "s", "x", "c"} <= keys  # the highlighted agent's keys
-    assert not {"y", "d", "r", "g"} & keys  # it's working, and refresh is gone
+    assert {"p", "x", "n", "q"} <= inbox_keys
+    assert {"n", "C", "q", "p", "s", "x", "c", "u", "e"} <= keys  # the highlighted agent's keys
+    assert not {"y", "d", "r", "t", "g"} & keys  # gone: approve, deny, continue, steer, refresh
 
 
 # The highlighted agent
@@ -252,21 +252,17 @@ async def test_agent_keys_act_on_the_highlighted_agent_without_opening_it():
     assert [(c[0], c[1], c[3]) for c in acted(sprites)] == [("prompt", OFF, "hi")]
 
 
-async def test_a_working_agent_can_be_steered_and_stopped():
-    sprites, keys = await run([into_agent, "t", tuple("this way"), "enter", "s"], inspect=footer)
+async def test_p_steers_a_working_agent_and_s_stops_it():
+    sprites, keys = await run([into_agent, "p", tuple("this way"), "enter", "s"], inspect=footer)
     assert acted(sprites) == [("steer", BOX, BOX, "this way"), ("interrupt", BOX, BOX)]
-    assert {"t", "s"} <= keys and not {"y", "d", "r"} & keys
+    assert {"p", "s"} <= keys
 
-
-async def test_y_d_p_r_answer_a_waiting_agent_with_a_new_turn():
-    sprites, keys = await run([into_agent, "y", "d", tuple("too risky"), "enter", "p",
-                               tuple("use v2"), "enter", "r"], sprites=FakeSprites(IDLE),
-                              inspect=footer)
-    assert [(call[0], call[3]) for call in acted(sprites)] == [
-        ("prompt", "Approved. Go ahead."), ("prompt", "Denied. Don't do that. too risky"),
-        ("prompt", "use v2"), ("prompt", "Continue where you left off.")]
-    assert {"y", "d", "r"} <= keys and not {"t", "s"} & keys
-
+async def test_p_prompts_a_waiting_agent_and_shows_its_results():
+    sprites, (keys, tab) = await run(
+        [into_agent, "v", "escape", "p", tuple("open a PR"), "enter"], sprites=FakeSprites(IDLE),
+        inspect=lambda app: (footer(app), panel(app).query_one("#tabs").active))
+    assert [(call[0], call[3]) for call in acted(sprites)] == [("prompt", "open a PR")]
+    assert tab == "results" and "s" not in keys  # nothing to stop
 
 async def test_messaging_a_sleeping_agent_sends_a_turn():
     async def say(app, pilot):
@@ -374,16 +370,9 @@ async def test_the_inbox_sits_on_top_of_home_and_counts_on_its_card():
     assert card.startswith("1") and "in inbox" in card
 
 
-async def test_y_on_an_inbox_item_approves_that_agent():
-    sprites, _ = await run([into_inbox, "y"])
-    assert [(c[0], c[1], c[3]) for c in acted(sprites)] == [("prompt", OFF, "Approved. Go ahead.")]
-
-
-async def test_d_and_p_on_an_inbox_item_answer_that_agent():
-    sprites, _ = await run([into_inbox, "d", tuple("no"), "enter", "p", tuple("try v2"),
-                            "enter"])
-    assert [call[3] for call in acted(sprites)] == ["Denied. Don't do that. no", "try v2"]
-
+async def test_p_on_an_inbox_item_prompts_that_agent():
+    sprites, _ = await run([into_inbox, "p", tuple("open a PR"), "enter"])
+    assert [(c[0], c[1], c[3]) for c in acted(sprites)] == [("prompt", OFF, "open a PR")]
 
 async def test_x_dismisses_an_item_and_it_stays_dismissed(tmp_path):
     from wisp.inbox import load_dismissed
@@ -553,9 +542,9 @@ async def test_the_palette_offers_the_agent_commands_that_fit():
     _, working = await run([into_agent], inspect=names)
     _, waiting = await run([into_agent], sprites=FakeSprites(IDLE), inspect=names)
     assert "new agent" in working and "refresh" not in working
-    assert {"steer", "stop", "feedback", "console", "logs", "destroy"} <= set(working)
-    assert "approve" not in working
-    assert {"approve", "deny", "continue"} <= set(waiting) and "steer" not in waiting
+    assert {"prompt", "stop", "console", "logs", "destroy", "serve"} <= set(working)
+    assert not {"approve", "deny", "continue", "steer", "feedback"} & set(working)
+    assert "prompt" in waiting and "stop" not in waiting
 
 
 async def test_a_palette_command_runs_on_the_agent():

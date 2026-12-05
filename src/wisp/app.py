@@ -36,10 +36,6 @@ from wisp.inbox import (
 from wisp.sprites import Sprites
 from wisp.view import Pick, search_text
 
-APPROVE = "Approved. Go ahead."
-DENY = "Denied. Don't do that."
-RESUME_PROMPT = "Continue where you left off."
-
 
 class Wisp(App):
     TITLE = "Wisp"
@@ -158,18 +154,10 @@ class Wisp(App):
             self.dismiss(item)
         elif message.action == "open":
             self.open_item(item)
-        elif pick := self._answerable(item):
-            {"approve": self.approve, "deny": self.deny, "feedback": self.feedback}[
-                message.action](pick)
-
-    def _answerable(self, item: Item) -> Pick | None:
-        """Only a finished turn has an agent to answer."""
-        turn_over = item.kind in ("asks", "waiting")
-        pick = next((p for p in self.fleet if p.box.id == item.box_id), None) if turn_over else None
-        if pick:
-            return pick
-        self.notify("Nothing to answer there. x dismisses it.", severity="warning")
-        return None
+        elif message.action == "prompt":
+            pick = next((p for p in self.fleet if p.box.id == item.box_id), None)
+            if pick and pick.agent:
+                self.prompt(pick)
 
     def action_next_inbox(self) -> None:
         """Highlight the next agent with something in the inbox."""
@@ -237,14 +225,6 @@ class Wisp(App):
         pick = self._pick()
         return pick if pick and pick.agent else None
 
-    def _waiting(self) -> Pick | None:
-        """The agent on screen, if its turn is over. A working agent gets steered instead."""
-        p = self._agent()
-        if p and p.agent.running:
-            self.notify("It's still working. Steer it with t.", severity="warning")
-            return None
-        return p
-
     # Doing things
 
     def _ask(self, question: str, then, value: str = "") -> None:
@@ -256,10 +236,6 @@ class Wisp(App):
         if ok:
             self.call_from_thread(self.notify, done)
             self.call_from_thread(self.reload)
-
-    def _tell(self, done: str, pick: Pick, text: str) -> None:
-        """Send the agent a message: a new turn. A sleeping sprite wakes for it."""
-        self._act(done, self.sprites.prompt, pick.box.id, pick.agent, text)
 
     def action_new_agent(self) -> None:
         """A new agent, with its own new sprite: repo, model, prompt."""
@@ -275,36 +251,22 @@ class Wisp(App):
         if p := self._agent():
             self._act("Agent stopped", self.sprites.interrupt, p.box.id, p.agent.id)
 
-    def action_continue_agent(self) -> None:
-        if p := self._waiting():
-            self._tell("Agent continued", p, RESUME_PROMPT)
-
     def action_prompt(self) -> None:
         if p := self._agent():
-            self.feedback(p)
+            self.prompt(p)
 
-    def action_approve(self) -> None:
-        if p := self._waiting():
-            self.approve(p)
+    def prompt(self, p: Pick) -> None:
+        """Ask for a prompt and send it: a new turn, or a steer while the agent works."""
+        question = "Steer the running turn" if p.agent.running else "Prompt the agent"
+        self._ask(question, lambda text: self._send(p, text))
 
-    def action_deny(self) -> None:
-        if p := self._waiting():
-            self.deny(p)
-
-    def feedback(self, p: Pick) -> None:
-        self._ask("Feedback for the agent", lambda text: self._tell("Feedback sent", p, text))
-
-    def approve(self, p: Pick) -> None:
-        self._tell("Approved", p, APPROVE)
-
-    def deny(self, p: Pick) -> None:
-        self.push_screen(Ask("Why not? (optional, Enter to skip)"),
-                         lambda reason: self._tell("Denied", p, f"{DENY} {reason or ''}".strip()))
-
-    def action_steer(self) -> None:
-        if p := self._agent():
-            self._ask("Steer the running turn", lambda text: self._act(
-                "Steer sent", self.sprites.steer, p.box.id, p.agent.id, text))
+    def _send(self, p: Pick, text: str) -> None:
+        if p.agent.running:
+            self._act("Steer sent", self.sprites.steer, p.box.id, p.agent.id, text)
+        else:
+            self._act("Prompt sent", self.sprites.prompt, p.box.id, p.agent, text)
+        if panel := self.query_one(Dashboard).select(p.box.id):
+            panel.show_tab("results")  # its reply shows here
 
     @work(thread=True)
     def action_close_agent(self) -> None:

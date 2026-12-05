@@ -54,8 +54,7 @@ def agent_row(pick: Pick, now: datetime) -> Text:
 class InboxList(OptionList):
     """The inbox on Home. Its keys act on the highlighted item."""
 
-    BINDINGS = [Binding("y", "act('approve')", "Approve"), Binding("d", "act('deny')", "Deny"),
-                Binding("p", "act('feedback')", "Feedback"),
+    BINDINGS = [Binding("p", "act('prompt')", "Prompt"),
                 Binding("x", "act('dismiss')", "Dismiss")]
 
     def action_act(self, action: str) -> None:
@@ -70,12 +69,8 @@ class Dashboard(Vertical):
     shell. The footer shows only the keys that fit what that agent is doing.
     """
 
-    BINDINGS = [Binding("y", "run('approve')", "Approve"),
-                Binding("d", "run('deny')", "Deny"),
-                Binding("r", "run('continue_agent')", "Continue"),
-                Binding("t", "run('steer')", "Steer"),
+    BINDINGS = [Binding("p", "run('prompt')", "Prompt"),
                 Binding("s", "run('stop_agent')", "Stop"),
-                Binding("p", "run('prompt')", "Feedback"),
                 Binding("c", "run('shell')", "Console"),
                 Binding("v", "tab('artifacts')", "Artifacts"),
                 Binding("l", "tab('logs')", "Logs"),
@@ -90,12 +85,10 @@ class Dashboard(Vertical):
                 Binding("3", "tab('logs')", "Logs", show=False),
                 Binding("4", "tab('shell')", "Console", show=False),
                 Binding("5", "tab('checkpoints')", "Checkpoints", show=False)]
-    # Keys that only make sense in one state are hidden in the other.
-    WHEN_WORKING = {"steer", "stop_agent"}
-    WHEN_WAITING = {"approve", "deny", "continue_agent"}
+    WHEN_WORKING = {"stop_agent"}  # hidden while the agent waits
 
     class Acted(Message):
-        """A key on the inbox: approve, deny, feedback, dismiss, or open."""
+        """A key on the inbox: prompt, dismiss, or open."""
 
         def __init__(self, action: str):
             super().__init__()
@@ -121,7 +114,7 @@ class Dashboard(Vertical):
     def on_mount(self) -> None:
         self.query_one("#agents").border_title = "Agents · n starts one · Enter goes to its results"
         inbox = self.query_one("#inbox")
-        inbox.border_title = "Inbox · y approve · d deny · p feedback · x dismiss · Enter opens"
+        inbox.border_title = "Inbox · p prompt · x dismiss · Enter opens"
         inbox.display = False
 
     def show_inbox(self, items: list[Item]) -> None:
@@ -234,11 +227,9 @@ class Dashboard(Vertical):
         if not pick:
             return False
         name, agent = parameters[0], pick.agent
-        if name in self.WHEN_WORKING | self.WHEN_WAITING | {"prompt"} and not agent:
+        if name in self.WHEN_WORKING | {"prompt"} and not agent:
             return False
-        if name in self.WHEN_WORKING:
-            return agent.running
-        return not agent.running if name in self.WHEN_WAITING else True
+        return agent.running if name in self.WHEN_WORKING else True
 
     def commands(self) -> list[tuple[str, str, object]]:
         """The highlighted agent's keys, as palette commands: only the ones that fit."""
