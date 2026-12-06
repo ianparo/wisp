@@ -20,7 +20,8 @@ git clone https://github.com/ianparo/wisp.git && cd wisp
 uv tool install .
 fly auth login                  # Wisp signs in to Sprites with your Fly.io login
 claude setup-token              # prints a long-lived token for your subscription
-wisp init                       # asks for your org and that token, writes the config
+export CLAUDE_CODE_OAUTH_TOKEN=...  # that token; put it in your shell profile
+wisp init                       # asks for your org, writes the config
 wisp
 ```
 
@@ -28,15 +29,15 @@ To run from the clone instead, use `uv run wisp`.
 
 ## Config
 
-`wisp init` writes `~/.config/wisp/config.toml` with mode 600. It asks for your org, your
-Claude token, a git profile, and repo owners. It won't replace an existing file unless you pass
-`--force`. Add the other keys by hand. Only `org` is required. If the file holds `claude_token` or `[env]`, it holds secrets, so only
+`wisp init` writes `~/.config/wisp/config.toml` with mode 600. It asks for your org, a git
+profile, and repo owners. It won't replace an existing file unless you pass `--force`. Add the
+other keys by hand. Only `org` is required. Your Claude token stays out of the file: Wisp reads
+it from `CLAUDE_CODE_OAUTH_TOKEN`. If the file holds an `[env]` table, it holds secrets, so only
 you may read it. If the file is readable by group or others, Wisp refuses to start and tells you
 to run `chmod 600`.
 
 ```toml
 org = "Dev Parento"                             # your Fly.io org, by name or slug
-claude_token = "sk-ant-oat01-..."               # from `claude setup-token`
 git = "~/.gitconfig-tacoda"                     # a gitconfig profile file
 repo_owners = ["tacoda"]                        # where the repo list comes from
 # gh_user = "tacoda"                            # gh account for repos and each sprite
@@ -94,8 +95,8 @@ changes that aren't upstream yet, the dialog names them, so you can have the age
 
 ### Your subscription, not an API key
 
-`claude setup-token` makes a long-lived OAuth token for your Pro or Max plan. Wisp passes it to
-each turn as `CLAUDE_CODE_OAUTH_TOKEN`. The turn unsets `ANTHROPIC_API_KEY` and
+`claude setup-token` makes a long-lived OAuth token for your Pro or Max plan. Export it as
+`CLAUDE_CODE_OAUTH_TOKEN`, and Wisp passes it to each turn. The turn unsets `ANTHROPIC_API_KEY` and
 `ANTHROPIC_AUTH_TOKEN` first, because Claude Code prefers either one over the token. The token
 never goes into a service's environment, because Sprites stores that. Each turn gets a private
 file, which it reads and deletes before Claude starts.

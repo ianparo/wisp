@@ -65,26 +65,20 @@ def test_connect_trades_the_fly_login_for_a_sprites_token(monkeypatch):
                                        "-o", "dev-parento"]
 
 
-def test_agents_get_the_claude_token_and_the_env_table_from_the_config(monkeypatch):
+def test_agents_get_the_claude_token_from_the_env_and_the_env_table(monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "from-shell")
-    settings = Settings(claude_token="sub", env={"GH_TOKEN": "gh", "EMPTY": ""})
-    assert settings.agent_env() == {"GH_TOKEN": "gh", "CLAUDE_CODE_OAUTH_TOKEN": "sub"}
-
-
-def test_the_claude_token_falls_back_to_the_env_var(monkeypatch):
-    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "from-shell")
-    assert Settings().agent_env()["CLAUDE_CODE_OAUTH_TOKEN"] == "from-shell"
+    settings = Settings(env={"GH_TOKEN": "gh", "EMPTY": ""})
+    assert settings.agent_env() == {"GH_TOKEN": "gh", "CLAUDE_CODE_OAUTH_TOKEN": "from-shell"}
 
 
 def test_a_config_with_secrets_must_be_private(tmp_path):
     path = tmp_path / "config.toml"
-    path.write_text('claude_token = "sub"\n[env]\nSOME_TOKEN = "x"\n')
+    path.write_text('[env]\nSOME_TOKEN = "x"\n')
     path.chmod(0o644)
     with pytest.raises(ValueError, match="chmod 600"):
         load(path)
     path.chmod(0o600)
-    settings = load(path)
-    assert settings.claude_token == "sub" and settings.env == {"SOME_TOKEN": "x"}
+    assert load(path).env == {"SOME_TOKEN": "x"}
 
 
 def test_an_env_list_names_shell_vars_so_the_file_may_be_readable(tmp_path, monkeypatch):
@@ -106,5 +100,5 @@ def test_agents_get_the_gh_accounts_token_unless_env_names_one(monkeypatch, gh_a
 
 def test_a_missing_claude_token_says_how_to_make_one(monkeypatch):
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
-    with pytest.raises(ValueError, match="claude setup-token"):
+    with pytest.raises(ValueError, match="CLAUDE_CODE_OAUTH_TOKEN.*claude setup-token"):
         Settings().agent_env()

@@ -1,9 +1,9 @@
 """Settings, read from ~/.config/wisp/config.toml. Every key is optional but `org`.
 
 Wisp signs in to Sprites with your Fly.io login (`fly auth login`), in the
-organization `org` names. `claude_token` is your Claude subscription token (from
-`claude setup-token`), and the `[env]` table holds more env vars to pass to every
-agent. A file that holds either must be readable by you alone (chmod 600). `git` names a gitconfig profile
+organization `org` names. Your Claude subscription token (from `claude setup-token`)
+comes from the CLAUDE_CODE_OAUTH_TOKEN env var. The `[env]` table holds more env vars to
+pass to every agent, so a file with one must be readable by you alone (chmod 600). `git` names a gitconfig profile
 file: its user.name and user.email go onto every sprite. `setup` installs your tools on
 every new sprite, which is how a sprite gets them: Sprites has no base image. A
 `[repo."owner/name"]` table holds that repo's own setup, serve, and port.
@@ -19,7 +19,7 @@ from wisp.local import fly_token, gh_token, git_identity, list_repos, org_slug
 from wisp.sprites import TOKEN_VAR, Account, Sprites
 
 CONFIG_PATH = Path(os.getenv("WISP_CONFIG", "~/.config/wisp/config.toml")).expanduser()
-KEYS = {"org", "claude_token", "env", "git", "repo_owners", "gh_user", "public_url", "setup",
+KEYS = {"org", "env", "git", "repo_owners", "gh_user", "public_url", "setup",
         "repo"}
 REPO_KEYS = {"setup", "serve", "port"}
 
@@ -40,7 +40,6 @@ class RepoCommands:
 @dataclass(frozen=True)
 class Settings:
     org: str = ""  # the Fly.io organization that owns your sprites: its slug or its name
-    claude_token: str = ""  # your subscription token, from `claude setup-token`
     env: dict[str, str] = field(default_factory=dict)  # more env vars for every agent
     git: str | None = None  # gitconfig profile file, e.g. ~/.gitconfig-tacoda
     repo_owners: tuple[str, ...] = ()  # gh owners for the repo list; yours when empty
@@ -61,10 +60,10 @@ class Settings:
     def agent_env(self) -> dict[str, str]:
         """What every agent gets: the `env` table, a GitHub token, and the Claude token.
         The GitHub token is GH_TOKEN from `env`, else the gh account's own. The Claude token
-        is `claude_token`, else the CLAUDE_CODE_OAUTH_TOKEN env var."""
-        claude = self.claude_token or os.environ.get(TOKEN_VAR)
+        comes from the CLAUDE_CODE_OAUTH_TOKEN env var."""
+        claude = os.environ.get(TOKEN_VAR)
         if not claude:
-            raise ValueError("Set claude_token in the config to your Claude subscription token. "
+            raise ValueError(f"Export {TOKEN_VAR} with your Claude subscription token. "
                              "Run `claude setup-token` to make one.")
         extra = {name: value for name, value in self.env.items() if value}
         if "GH_TOKEN" not in extra and (github := gh_token(self.gh_user)):
@@ -100,8 +99,7 @@ def load(path: Path = CONFIG_PATH) -> Settings:
 def check_private(path: Path, raw: dict) -> None:
     """A file with secrets in it must be readable by its owner alone, like an ssh key.
     An `env` list only names shell env vars, so it holds no secret; an `[env]` table does."""
-    secrets = "claude_token" in raw or isinstance(raw.get("env"), dict)
-    if secrets and path.stat().st_mode & 0o077:
+    if isinstance(raw.get("env"), dict) and path.stat().st_mode & 0o077:
         raise ValueError(f"{path} holds secrets, so only you may read it: chmod 600 {path}")
 
 

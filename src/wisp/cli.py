@@ -29,7 +29,7 @@ def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(
         prog="wisp", description="One-key terminal UI for Claude Code agents on fly.io Sprites.",
         epilog="Config: ~/.config/wisp/config.toml (set org). Wisp uses your Fly.io login, "
-               "and the Claude token from claude_token in the config.")
+               "and the Claude token from $CLAUDE_CODE_OAUTH_TOKEN.")
     sub = root.add_subparsers(dest="command")
     i = sub.add_parser("init", help="write a first config file from a few questions")
     i.add_argument("--force", action="store_true", help="replace an existing config file")

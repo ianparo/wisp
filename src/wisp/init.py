@@ -1,9 +1,8 @@
 """`wisp init` writes a first config file from a few questions.
 
-The file can hold your Claude token, so it is created readable by you alone (0600).
+The file can hold secrets in an [env] table, so it is created readable by you alone (0600).
 """
 
-import getpass
 import json
 import os
 from collections.abc import Callable
@@ -22,10 +21,8 @@ def quote(value: str) -> str:
     return json.dumps(value)
 
 
-def render(org: str, token: str, git: str, owners: list[str]) -> str:
+def render(org: str, git: str, owners: list[str]) -> str:
     lines = [f"org = {quote(org)}"]
-    if token:
-        lines.append(f"claude_token = {quote(token)}")
     if git:
         lines.append(f"git = {quote(git)}")
     if owners:
@@ -45,16 +42,13 @@ def ask_org(ask: Callable[[str], str]) -> str:
     return org
 
 
-def init(path: Path, ask: Callable[[str], str] = input,
-         ask_secret: Callable[[str], str] = getpass.getpass, force: bool = False) -> None:
+def init(path: Path, ask: Callable[[str], str] = input, force: bool = False) -> None:
     if path.exists() and not force:
         raise ValueError(f"{path} exists. Edit it, or run `wisp init --force` to start over.")
     org = ask_org(ask)
-    token = ask_secret("Claude token from `claude setup-token` "
-                       "(blank: use $CLAUDE_CODE_OAUTH_TOKEN): ").strip()
     git = ask("gitconfig profile for commits, e.g. ~/.gitconfig-you (blank: none): ").strip()
     owners = ask("GitHub owners for the repo list, comma-separated (blank: you): ")
-    text = render(org, token, git, [o.strip() for o in owners.split(",") if o.strip()])
+    text = render(org, git, [o.strip() for o in owners.split(",") if o.strip()])
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     os.fchmod(fd, 0o600)  # --force on an existing file keeps its old mode otherwise
