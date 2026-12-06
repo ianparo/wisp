@@ -222,12 +222,13 @@ characters, but nothing else protects it.
 ```bash
 wisp agent --repo tacoda/wisp --model opus "fix the flaky test"
 gh issue view 42 | wisp agent --repo tacoda/wisp -
-wisp agent --orders sprint.toml
+wisp agent --orders orders.toml
 ```
 
 An order file lists many tasks as `[[order]]` tables with the same keys as the flags (`prompt` or
 `prompt_file`, `repo`, `model`). Flags act as defaults. Wisp checks every order before it starts
-anything. It starts up to 8 at once, prints one line per order, and exits with 1 if any failed.
+anything. Then it starts one agent and one sprite per order, up to 8 at once. It prints one
+line per order and exits with 1 if any failed.
 
 The same commands manage agents after they start, so you can work without the TUI at all.
 Quitting the TUI leaves agents running in the cloud, and the command line sees exactly what the

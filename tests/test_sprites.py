@@ -1,5 +1,6 @@
 import json
 import shlex
+import threading
 from subprocess import CompletedProcess
 from types import SimpleNamespace
 
@@ -14,6 +15,7 @@ from wisp.sprites import (
     Sprites,
     load_ledger,
     parse_log,
+    record_agent,
     sprite_name,
     to_results,
     transcript,
@@ -336,3 +338,14 @@ def test_serve_starts_nothing_when_the_port_already_answers(sprites, client):
 
 def test_sprite_log_holds_setup_stderr_and_serve_output(sprites):
     assert sprites.sprite_log("wisp-a").startswith("setup and stderr\n")
+
+
+def test_parallel_records_all_land_in_the_ledger(tmp_path):
+    path = tmp_path / "agents.json"
+    threads = [threading.Thread(target=record_agent, args=(path, f"wisp-{i}", {"model": "opus"}))
+               for i in range(40)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(load_ledger(path)) == 40

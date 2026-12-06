@@ -20,7 +20,7 @@ MAX_PARALLEL = 8
 EXAMPLES = """examples:
   wisp agent --repo tacoda/wisp --model opus "fix the test"
   gh issue view 42 | wisp agent --repo tacoda/wisp -
-  wisp agent --orders sprint.toml
+  wisp agent --orders orders.toml
 """
 
 
@@ -85,7 +85,7 @@ def prepare(orders: list[Order], settings: Settings) -> list[Order]:
 
 
 def start_agents(args, connect, io: Streams | None = None, settings: Settings | None = None) -> int:
-    """Read and check every order, then run them in parallel."""
+    """Read and check every order, then start them, one agent per order, up to MAX_PARALLEL at once."""
     io, settings = io or Streams(), settings or Settings()
     try:
         orders = prepare(from_args(args, io.stdin), settings)

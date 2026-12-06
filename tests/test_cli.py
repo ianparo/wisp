@@ -1,8 +1,10 @@
 import io
+import threading
+import time
 
 import pytest
 
-from wisp.cli import Streams, parser, start_agents
+from wisp.cli import MAX_PARALLEL, Streams, parser, start_agents
 from wisp.core import Order
 
 
@@ -43,7 +45,7 @@ def test_prompt_from_stdin_and_from_a_file(tmp_path):
 
 def test_orders_file_fans_out_with_flags_as_defaults(tmp_path):
     (tmp_path / "issue.md").write_text("issue body")
-    (tmp_path / "sprint.toml").write_text('''
+    (tmp_path / "orders.toml").write_text('''
 [[order]]
 repo = "tacoda/wisp"
 prompt = "first"
@@ -52,7 +54,7 @@ prompt = "first"
 model = "sonnet"
 prompt_file = "issue.md"
 ''')
-    code, orders, _ = run(["--orders", str(tmp_path / "sprint.toml"), "--model", "opus"])
+    code, orders, _ = run(["--orders", str(tmp_path / "orders.toml"), "--model", "opus"])
     assert code == 0
     first, second = sorted(orders, key=lambda o: o.prompt)
     assert (first.model, first.repo) == ("opus", "tacoda/wisp")
@@ -121,3 +123,29 @@ def test_each_order_gets_your_tools_setup_and_its_repos_setup_command():
                  settings=settings)
     order = sprites.orders[0]
     assert (order.tools, order.setup) == ("claude plugin install caveman@tacoda", "make setup")
+
+
+class PeakSprites(FakeSprites):
+    """Counts how many starts run at once. Each start holds its slot for a moment."""
+
+    def __init__(self):
+        super().__init__()
+        self.lock, self.running, self.peak = threading.Lock(), 0, 0
+
+    def start_agent(self, order: Order):
+        with self.lock:
+            self.running += 1
+            self.peak = max(self.peak, self.running)
+        time.sleep(0.05)
+        with self.lock:
+            self.running -= 1
+        return super().start_agent(order)
+
+
+def test_orders_start_in_parallel_up_to_the_cap(tmp_path):
+    (tmp_path / "orders.toml").write_text(
+        "".join(f'[[order]]\nprompt = "task {i}"\n' for i in range(MAX_PARALLEL + 4)))
+    sprites = PeakSprites()
+    code, orders, _ = run(["--orders", str(tmp_path / "orders.toml")], sprites=sprites)
+    assert code == 0 and len(orders) == MAX_PARALLEL + 4
+    assert sprites.peak == MAX_PARALLEL

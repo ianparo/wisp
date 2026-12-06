@@ -19,6 +19,7 @@ import os
 import re
 import secrets
 import shlex
+import threading
 import time
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -136,8 +137,23 @@ def load_ledger(path: Path) -> dict[str, dict]:
 
 
 def save_ledger(path: Path, ledger: dict[str, dict]) -> None:
+    """Write a temp file and rename it, so a reader never sees a half-written ledger."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(ledger, indent=2))
+    temp = path.with_name(f"{path.name}.{secrets.token_hex(4)}.tmp")
+    temp.write_text(json.dumps(ledger, indent=2))
+    os.replace(temp, path)
+
+
+# ponytail: one lock per process; a file lock if two wisp processes start agents at once
+LEDGER_LOCK = threading.Lock()
+
+
+def record_agent(path: Path, name: str, record: dict) -> None:
+    """Add one agent's record. Parallel starts each read, change, and write the ledger."""
+    with LEDGER_LOCK:
+        ledger = load_ledger(path)
+        ledger[name] = record
+        save_ledger(path, ledger)
 
 
 def record_of(order: Order) -> dict:
@@ -419,9 +435,7 @@ class Sprites:
         self.client.create_sprite(name, labels=[LABEL], wait_for_capacity=True)
         if self.account.public_url:
             self.client.update_url_settings(name, URLSettings(auth="public"))
-        ledger = load_ledger(self.ledger_path)
-        ledger[name] = record_of(order)
-        save_ledger(self.ledger_path, ledger)
+        record_agent(self.ledger_path, name, record_of(order))
         if script := self._setup_script(order):
             self._setup(name, script)
         self._turn(name, order.task())

@@ -1,0 +1,16 @@
+# A fake order file. Run it with: wisp agent --orders orders.toml
+# Each [[order]] starts one agent on its own sprite. Flags on the command line act as defaults.
+
+[[order]]
+repo = "tacoda/wisp"
+prompt = "Fix the flaky test in tests/test_dashboard.py and explain the cause."
+
+[[order]]
+repo = "tacoda/wisp"
+model = "sonnet"
+prompt = "Add a --json flag to `wisp agents` that prints one JSON object per agent."
+
+[[order]]
+repo = "tacoda/wisp"
+model = "opus"
+prompt = "Review src/wisp/orders.py for edge cases in prompt_file handling. Report, don't fix."
