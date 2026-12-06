@@ -21,7 +21,7 @@ uv tool install .
 fly auth login                  # Wisp signs in to Sprites with your Fly.io login
 claude setup-token              # prints a long-lived token for your subscription
 export CLAUDE_CODE_OAUTH_TOKEN=...  # that token; put it in your shell profile
-wisp init                       # asks for your org, writes the config
+mkdir -p ~/.config/wisp && cp config.example.toml ~/.config/wisp/config.toml  # then set org
 wisp
 ```
 
@@ -29,9 +29,8 @@ To run from the clone instead, use `uv run wisp`.
 
 ## Config
 
-`wisp init` writes `~/.config/wisp/config.toml` with mode 600. It asks for your org, a git
-profile, and repo owners. It won't replace an existing file unless you pass `--force`. Add the
-other keys by hand. Only `org` is required. Your Claude token stays out of the file: Wisp reads
+Wisp reads `~/.config/wisp/config.toml`. Start from `config.example.toml`. Only `org` is
+required. Your Claude token stays out of the file: Wisp reads
 it from `CLAUDE_CODE_OAUTH_TOKEN`. If the file holds an `[env]` table, it holds secrets, so only
 you may read it. If the file is readable by group or others, Wisp refuses to start and tells you
 to run `chmod 600`.
