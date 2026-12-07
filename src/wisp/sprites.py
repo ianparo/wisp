@@ -26,6 +26,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from sprites import ListOptions, SpritesClient, URLSettings
+from sprites.exceptions import NetworkError
 
 from wisp.core import Agent, Artifact, Box, GitIdentity, Line, Order, Result
 
@@ -533,7 +534,10 @@ class Sprites:
     def _read(self, name: str, path: str) -> str:
         """The end of a file on the sprite, or "" when it doesn't exist yet."""
         script = f"tail -n {LOG_LINES} {path} 2>/dev/null || true"
-        return self._bash(name, script)
+        try:
+            return self._bash(name, script)
+        except NetworkError:  # Sprites drops a read now and then on a busy sprite
+            return self._bash(name, script)  # read-only, so a second try is safe
 
     def _bash(self, name: str, script: str, what: str = "Command",
               env: dict[str, str] | None = None) -> str:

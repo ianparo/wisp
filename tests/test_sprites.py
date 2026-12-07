@@ -197,6 +197,28 @@ def test_the_ledger_says_setting_up_while_setup_runs(sprites, client, monkeypatc
     assert seen == ["running"]
 
 
+def test_a_read_retries_once_when_the_connection_drops(sprites, client, monkeypatch):
+    from sprites.exceptions import NetworkError
+    real, drops = FakeSprite.run, [NetworkError("WebSocket closed")]
+
+    def flaky(self, *args, **kwargs):
+        if drops:
+            raise drops.pop()
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(FakeSprite, "run", flaky)
+    assert sprites.events("wisp-a")  # the second try reads the log
+
+
+def test_a_read_that_drops_twice_raises(sprites, client, monkeypatch):
+    from sprites.exceptions import NetworkError
+
+    def dropping(self, *args, **kwargs):
+        raise NetworkError("WebSocket closed")
+    monkeypatch.setattr(FakeSprite, "run", dropping)
+    with pytest.raises(NetworkError):
+        sprites.events("wisp-a")
+
+
 def test_a_failed_setup_starts_no_agent(sprites, client):
     client.exit_code = 1
     with pytest.raises(RuntimeError, match="Setup failed: boom"):
