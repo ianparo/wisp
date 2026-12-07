@@ -24,7 +24,7 @@ from textual.widgets import RichLog, Select
 from wisp.app import Wisp
 from wisp.config import RepoCommands, Settings
 from wisp.console import Console
-from wisp.core import Order
+from wisp.core import Line, Order
 
 # Home
 
@@ -160,6 +160,23 @@ async def test_the_transcript_follows_a_running_agent_and_redraws_what_changes()
     assert "fix tests" in text and "done" in text
     assert text.count("Looking at it") == 1 and "Look\n" not in text
     assert text.count("⚙ Bash · ls") == 1 and "README.md" not in text
+
+
+async def test_a_dropped_connection_while_following_shows_an_error_and_keeps_running():
+    from sprites.exceptions import NetworkError
+
+    class Dropping(FakeSprites):
+        def follow(self, name, agent_id, outputs=False):
+            yield "e3", Line("response", "Looking at it"), ()
+            raise NetworkError("WebSocket closed before receiving command exit status")
+
+    async def watch(app, pilot):
+        await pilot.press("w")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        app.seen = app.details.copy_text()
+    _, text = await run([into_agent, watch], inspect=lambda app: app.seen, sprites=Dropping())
+    assert "Looking at it" in text and "WebSocket closed" in text
 
 
 async def test_artifacts_hold_only_what_the_agent_made():

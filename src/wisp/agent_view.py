@@ -77,12 +77,16 @@ class SessionView(RichLog):
 
     def stream(self, box: str, agent: str) -> None:
         worker = get_current_worker()
-        for key, line, replaces in self.sprites.follow(box, agent, self.outputs):
-            if worker.is_cancelled:
-                return
-            if self.box != box:
-                return  # the cursor moved on; the next read of the log brings us here
-            self.app.call_from_thread(self.add, key, line, replaces)
+        try:
+            for key, line, replaces in self.sprites.follow(box, agent, self.outputs):
+                if worker.is_cancelled:
+                    return
+                if self.box != box:
+                    return  # the cursor moved on; the next read of the log brings us here
+                self.app.call_from_thread(self.add, key, line, replaces)
+        except Exception as error:  # noqa: BLE001 - a dropped connection is shown, not raised
+            if self.box == box and not worker.is_cancelled:
+                self.app.call_from_thread(self.add, "error", Line("error", error_text(error)), ())
 
     def add(self, key: str, line: Line, replaces: tuple[str, ...]) -> None:
         for old in replaces:
