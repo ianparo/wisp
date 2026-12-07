@@ -41,7 +41,7 @@ git = "~/.gitconfig-tacoda"                     # a gitconfig profile file
 repo_owners = ["tacoda"]                        # where the repo list comes from
 # gh_user = "tacoda"                            # gh account for repos and each sprite
 # public_url = false                            # true: a sprite's URL needs no login
-# setup = "..."                                 # your tools, on every new sprite
+# setup = "setup.sh"                            # a script of your tools, run on every new sprite
 
 # More env vars every agent gets. A table, so it goes after the top-level keys:
 # [env]
@@ -108,19 +108,23 @@ agent's clone, and Wisp destroys it with the agent.
 
 ## Your tools
 
-Sprites has no base image, so a new sprite gets your tools from the top-level `setup`. It runs in
-`~` on every new sprite, before the clone. To add a tool, add a line. Plugins and MCP servers go
-here:
+Sprites has no base image, so a new sprite gets your tools from a shell script. The top-level
+`setup` key names that script, like Harbor's `base.sh`. A relative path is relative to the
+config file. The script runs in `~` on every new sprite, before the clone. To add a tool, add a
+line. Plugins and MCP servers go here:
 
 ```toml
-setup = """
+setup = "setup.sh"   # ~/.config/wisp/setup.sh
+```
+
+```bash
 claude plugin install <plugin> --marketplace <owner/marketplace-repo>
 claude mcp add --scope user <name> -- npx -y <mcp-server-package>
-"""
 ```
 
 Use `--scope user` for MCP servers, because agents run in the repo folder, not in `~`. Each line
-must succeed: a failing line stops the start, and you get its error. A setup runs on every new
+must succeed: a failing line stops the start, and you get its error. If Wisp can't read the
+script, it refuses to start and names the path. A setup runs on every new
 sprite, so a long one makes every start slower.
 
 ## Home

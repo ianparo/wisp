@@ -4,8 +4,9 @@ Wisp signs in to Sprites with your Fly.io login (`fly auth login`), in the
 organization `org` names. Your Claude subscription token (from `claude setup-token`)
 comes from the CLAUDE_CODE_OAUTH_TOKEN env var. The `[env]` table holds more env vars to
 pass to every agent, so a file with one must be readable by you alone (chmod 600). `git` names a gitconfig profile
-file: its user.name and user.email go onto every sprite. `setup` installs your tools on
-every new sprite, which is how a sprite gets them: Sprites has no base image. A
+file: its user.name and user.email go onto every sprite. `setup` names a shell script
+that installs your tools on every new sprite, which is how a sprite gets them: Sprites
+has no base image. A
 `[repo."owner/name"]` table holds that repo's own setup, serve, and port.
 """
 
@@ -45,7 +46,7 @@ class Settings:
     repo_owners: tuple[str, ...] = ()  # gh owners for the repo list; yours when empty
     gh_user: str | None = None  # gh account for repos and the sprite; the active one when unset
     public_url: bool = False  # each agent's sprite URL opens without a Sprites login
-    setup: str = ""  # runs in ~ on every new sprite, before the clone: installs your tools
+    setup: str = ""  # the setup script's text: runs in ~ on every new sprite, before the clone
     repo: dict[str, RepoCommands] = field(default_factory=dict)  # owner/name -> its commands
 
     def commands_for(self, repo: str) -> RepoCommands:
@@ -93,7 +94,18 @@ def load(path: Path = CONFIG_PATH) -> Settings:
     if isinstance(raw.get("env"), list):  # names of shell env vars, as Harbor takes them
         raw["env"] = {name: os.environ.get(name, "") for name in raw["env"]}
     tuples = {key: tuple(raw[key]) for key in ("repo_owners",) if key in raw}
+    if "setup" in raw:
+        raw["setup"] = setup_script(path.parent / Path(raw["setup"]).expanduser())
     return Settings(**{**raw, **tuples, "repo": repo_commands(path, raw.get("repo", {}))})
+
+
+def setup_script(path: Path) -> str:
+    """The text of the script `setup` names, as Harbor reads its base.sh.
+    A relative path is relative to the config file."""
+    try:
+        return path.read_text()
+    except OSError as e:
+        raise ValueError(f"Can't read the setup script {path}: {e.strerror}") from e
 
 
 def check_private(path: Path, raw: dict) -> None:

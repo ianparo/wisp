@@ -16,18 +16,26 @@ def test_no_file_means_defaults(tmp_path):
     assert load(tmp_path / "missing.toml") == Settings()
 
 
+def test_a_missing_setup_script_is_an_error(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('setup = "~/nowhere/setup.sh"\n')
+    with pytest.raises(ValueError, match="setup script .*nowhere/setup.sh"):
+        load(path)
+
+
 def test_settings_read_the_git_profile_and_repo_tables(tmp_path):
     profile = tmp_path / "gitconfig"
     profile.write_text("[user]\n\tname = Ian\n\temail = tacoda@hey.com\n")
+    (tmp_path / "setup.sh").write_text("claude plugin install caveman@tacoda\n")
     path = tmp_path / "config.toml"
     path.write_text(f'org = "dev-parento"\ngit = "{profile}"\nrepo_owners = ["tacoda"]\n'
-                    'setup = "claude plugin install caveman@tacoda"\n'
+                    'setup = "setup.sh"\n'
                     '[repo."tacoda/wisp"]\nsetup = "make setup"\nserve = "make serve"\n'
                     'port = 8000\n')
     settings = load(path)
     assert settings.org == "dev-parento" and settings.repo_owners == ("tacoda",)
     assert settings.identity().email == "tacoda@hey.com"
-    assert settings.setup == "claude plugin install caveman@tacoda"
+    assert settings.setup == "claude plugin install caveman@tacoda\n"  # setup.sh, by the config
     assert settings.commands_for("tacoda/wisp") == RepoCommands("make setup", "make serve", 8000)
     assert settings.commands_for("tacoda/wisp").servable
     assert settings.commands_for("other/repo") == RepoCommands()

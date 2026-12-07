@@ -9,13 +9,11 @@ repo_owners = ["tacoda"]                        # gh repo list for the repo pick
 # gh_user = "tacoda"                            # gh account for the list and each sprite's GH_TOKEN
 # public_url = false                            # true: a sprite's URL opens without a Sprites login
 
-# Your tools, installed on every new sprite before the clone. Sprites has no base
-# image, so this is how a sprite gets plugins and MCP servers. Use --scope user
-# for MCP servers: agents run in the repo folder, not in ~.
-# setup = """
-# claude plugin install <plugin> --marketplace <owner/marketplace-repo>
-# claude mcp add --scope user <name> -- npx -y <mcp-server-package>
-# """
+# Your tools: a shell script, run on every new sprite before the clone. Sprites
+# has no base image, so this is how a sprite gets plugins and MCP servers. Use
+# --scope user for MCP servers: agents run in the repo folder, not in ~. A relative
+# path is relative to this file.
+# setup = "setup.sh"
 
 # env = ["SOME_TOKEN"]                          # names of shell env vars every agent gets
 # Or put the values here. A table, so it goes after the top-level keys:
