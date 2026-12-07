@@ -29,6 +29,13 @@ def test_status_makes_done_and_needs_you_obvious():
     assert status(Pick(COLD), NOW).plain == "■ no agent"
 
 
+def test_status_shows_setup_before_the_first_turn():
+    setting_up = Box("b1", "wisp-fix", "running", live=True, labels={"wisp/setup": "running"})
+    failed = Box("b1", "wisp-fix", "running", live=True, labels={"wisp/setup": "failed"})
+    assert status(Pick(setting_up, agent(False)), NOW).plain == "◌ setting up"
+    assert status(Pick(failed, agent(False)), NOW).plain == "✗ setup failed"
+
+
 def test_an_agent_row_shows_status_harness_task_and_repo():
     assert agent_row(Pick(UP, agent(True)), NOW).plain == (
         "● working  claude\nFix the test  tacoda/wisp")

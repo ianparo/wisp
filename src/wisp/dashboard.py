@@ -30,6 +30,11 @@ def status(pick: Pick, now: datetime) -> Text:
     box, agent = pick.box, pick.agent
     if not agent:
         return Text("■ no agent", "dim")
+    setup = box.labels.get("wisp/setup")
+    if setup == "running":
+        return Text("◌ setting up", "cyan")
+    if setup == "failed":
+        return Text("✗ setup failed", "bold red")
     if agent.running:
         return Text("● working", "cyan")
     when = "" if box.live else f", {box.state}"  # warm or cold: reading it starts it

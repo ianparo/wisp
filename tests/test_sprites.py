@@ -186,6 +186,15 @@ def test_start_agent_makes_a_sprite_sets_it_up_and_starts_the_first_turn(sprites
     assert env["WISP_MODEL"] == "opus" and "WISP_CONTINUE" not in env
     assert services(client, "start_service")
     assert load_ledger(sprites.ledger_path)[name]["task"] == "fix the flaky test"
+    assert "setup" not in load_ledger(sprites.ledger_path)[name]  # set up: the turn runs
+
+
+def test_the_ledger_says_setting_up_while_setup_runs(sprites, client, monkeypatch):
+    seen = []
+    monkeypatch.setattr(sprites, "_setup", lambda name, script: seen.append(
+        load_ledger(sprites.ledger_path)[name].get("setup")))
+    sprites.start_agent(Order("fix it", repo="tacoda/wisp"))
+    assert seen == ["running"]
 
 
 def test_a_failed_setup_starts_no_agent(sprites, client):
@@ -193,6 +202,8 @@ def test_a_failed_setup_starts_no_agent(sprites, client):
     with pytest.raises(RuntimeError, match="Setup failed: boom"):
         sprites.start_agent(Order("fix it", repo="tacoda/wisp"))
     assert not services(client, "create_service")
+    [name] = [n for n in load_ledger(sprites.ledger_path) if n != "wisp-a"]
+    assert load_ledger(sprites.ledger_path)[name]["setup"] == "failed"
 
 
 def test_the_turn_uses_the_subscription_not_an_api_key():

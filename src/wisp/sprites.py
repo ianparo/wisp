@@ -433,12 +433,20 @@ class Sprites:
         """
         name = sprite_name(order.prompt)
         self.client.create_sprite(name, labels=[LABEL], wait_for_capacity=True)
-        if self.account.public_url:
-            self.client.update_url_settings(name, URLSettings(auth="public"))
-        record_agent(self.ledger_path, name, record_of(order))
-        if script := self._setup_script(order):
-            self._setup(name, script)
-        self._turn(name, order.task())
+        record = record_of(order)
+        # The ledger says "setting up" until the turn starts, so no screen reads it as done.
+        # ponytail: a process killed mid-setup leaves "running"; delete the sprite to clear it.
+        record_agent(self.ledger_path, name, {**record, "setup": "running"})
+        try:
+            if self.account.public_url:
+                self.client.update_url_settings(name, URLSettings(auth="public"))
+            if script := self._setup_script(order):
+                self._setup(name, script)
+            self._turn(name, order.task())
+        except Exception:
+            record_agent(self.ledger_path, name, {**record, "setup": "failed"})
+            raise
+        record_agent(self.ledger_path, name, record)
         return name, name
 
     def prompt(self, name: str, agent: Agent, text: str) -> None:
