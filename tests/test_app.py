@@ -411,6 +411,6 @@ async def test_logs_are_saved_before_a_sprite_is_destroyed(tmp_path):
     assert (tmp_path / "logs" / BOX / "agent.log").exists()
 
 
-async def test_the_theme_is_rose_pine_dawn():
+async def test_the_theme_is_rose_pine_moon():
     _, theme = await run([], inspect=lambda app: app.theme)
-    assert theme == "rose-pine-dawn"
+    assert theme == "rose-pine-moon"

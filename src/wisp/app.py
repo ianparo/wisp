@@ -117,7 +117,7 @@ class Wisp(App):
 
 
     def on_mount(self) -> None:
-        self.theme = "rose-pine-dawn"
+        self.theme = "rose-pine-moon"
         self.reload()
         self.load_repos()
         self.set_interval(self.poll_seconds, self.reload)
