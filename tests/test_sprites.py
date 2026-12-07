@@ -1,3 +1,4 @@
+import gzip
 import json
 import shlex
 import threading
@@ -45,6 +46,12 @@ class FakeSprite:
         self.owner, self.name = owner, name
 
     def run(self, *args, capture_output=False, timeout=None, env=None):
+        result = self._run(*args, capture_output=capture_output, timeout=timeout, env=env)
+        if "| gzip" in args[-1]:  # a compressed read
+            result.stdout = gzip.compress(result.stdout)
+        return result
+
+    def _run(self, *args, capture_output=False, timeout=None, env=None):
         self.owner.calls.append(("run", self.name, args, env))
         script = args[-1]
         if "log.jsonl" in script:
@@ -195,6 +202,11 @@ def test_the_ledger_says_setting_up_while_setup_runs(sprites, client, monkeypatc
         load_ledger(sprites.ledger_path)[name].get("setup")))
     sprites.start_agent(Order("fix it", repo="tacoda/wisp"))
     assert seen == ["running"]
+
+
+def test_a_log_read_travels_compressed(sprites, client):
+    assert sprites.events("wisp-a")  # the fake gzips it; the read unzips it
+    assert "| gzip" in script_run(client, "log.jsonl")[2][-1]
 
 
 def test_a_read_retries_once_when_the_connection_drops(sprites, client, monkeypatch):

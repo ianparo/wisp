@@ -14,6 +14,7 @@ Secrets never go into a service's env, which Sprites stores. Each turn gets a
 private env file over exec, and the turn reads it and deletes it.
 """
 
+import gzip
 import json
 import os
 import re
@@ -532,20 +533,29 @@ class Sprites:
         return parse_log(self._read(name, LOG))
 
     def _read(self, name: str, path: str) -> str:
-        """The end of a file on the sprite, or "" when it doesn't exist yet."""
-        script = f"tail -n {LOG_LINES} {path} 2>/dev/null || true"
+        """The end of a file on the sprite, or "" when it doesn't exist yet.
+
+        It travels gzipped: Sprites dropped about 1 in 5 reads of a 1.1 MB log, and
+        none of 30 once gzip made it 320 KB.
+        """
+        script = f"{{ tail -n {LOG_LINES} {path} 2>/dev/null || true; }} | gzip -1"
         try:
-            return self._bash(name, script)
+            packed = self._run(name, script)
         except NetworkError:  # Sprites drops a read now and then on a busy sprite
-            return self._bash(name, script)  # read-only, so a second try is safe
+            packed = self._run(name, script)  # read-only, so a second try is safe
+        return gzip.decompress(packed).decode(errors="replace")
 
     def _bash(self, name: str, script: str, what: str = "Command",
               env: dict[str, str] | None = None) -> str:
+        return self._run(name, script, what, env).decode(errors="replace")
+
+    def _run(self, name: str, script: str, what: str = "Command",
+             env: dict[str, str] | None = None) -> bytes:
         result = self.client.sprite(name).run("bash", "-lc", script, capture_output=True,
                                               timeout=SETUP_TIMEOUT_SECONDS, env=env)
         if result.returncode != 0:
             raise RuntimeError(f"{what} failed: {(result.stderr or b'').decode()[-300:]}")
-        return (result.stdout or b"").decode(errors="replace")
+        return result.stdout or b""
 
     def _write(self, name: str, files: dict[str, str]) -> None:
         """Private files on the sprite. Their contents travel in exec env, never in a command."""
