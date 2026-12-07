@@ -150,7 +150,10 @@ class AgentDetails(Vertical):
         self.target = pick
         self.query_one("#agent-info", Static).update(info(pick))
         rows = result_rows(pick)
-        self.replies = [text for _, text in rows]
+        replies = [text for _, text in rows]
+        if replies == self.replies and self.query_one("#result-list", OptionList).option_count:
+            return  # nothing new: rebuilding the list would only make it flash
+        self.replies = replies
         panel = self.query_one("#result-list", OptionList)
         fill(panel, [row for row, _ in rows], "No results yet.", panel.highlighted)
 

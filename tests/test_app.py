@@ -179,6 +179,46 @@ async def test_a_dropped_connection_while_following_shows_an_error_and_keeps_run
     assert "Looking at it" in text and "WebSocket closed" in text
 
 
+async def test_a_failed_read_keeps_the_last_agent_and_its_results():
+    from sprites.exceptions import NetworkError
+
+    class Flaky(FakeSprites):
+        failing = False
+
+        def agent_of(self, box):
+            if self.failing and box.live:
+                raise NetworkError("WebSocket closed")
+            return super().agent_of(box)
+
+    sprites = Flaky()
+
+    async def drop(app, pilot):
+        sprites.failing = True
+        app.reload()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        app.seen = (app.details.target.agent is not None, len(app.details.replies))
+    _, (has_agent, replies) = await run([drop], inspect=lambda app: app.seen, sprites=sprites)
+    assert has_agent and replies == 2
+
+
+async def test_a_refresh_with_the_same_results_leaves_the_list_alone(monkeypatch):
+    from textual.widgets import OptionList
+    cleared = []
+    real = OptionList.clear_options
+    monkeypatch.setattr(OptionList, "clear_options",
+                        lambda self: cleared.append(self.id) or real(self))
+
+    async def refresh(app, pilot):
+        cleared.clear()
+        app.reload()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        app.seen = cleared.count("result-list")
+    _, count = await run([refresh], inspect=lambda app: app.seen)
+    assert count == 0
+
+
 async def test_artifacts_hold_only_what_the_agent_made():
     async def look(app, pilot):
         from wisp.artifacts_pane import ArtifactsPane

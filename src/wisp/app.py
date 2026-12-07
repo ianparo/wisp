@@ -152,16 +152,18 @@ class Wisp(App):
         isn't running keeps the replies last seen, because reading it would start it.
         """
         ok, agent = self._call(self.sprites.agent_of, box)
-        if not (ok and agent):
+        if not ok:  # a failed read keeps what was shown, so the details don't blank
+            last = self.find(box.id)
+            return Pick(box, last.agent if last else None)
+        if not agent:
             return Pick(box)
         turn, seen = self.results.get(agent.id, (None, ()))
         now = (agent.prompts, agent.running)
         if box.live and now != turn:
             ok, results = self._call(self.sprites.results, box.id, agent.id)
-            if not ok:
-                return Pick(box, agent)
-            seen = tuple(results)
-            self.results[agent.id] = (now, seen)
+            if ok:  # else keep the replies last seen, and read again next time
+                seen = tuple(results)
+                self.results[agent.id] = (now, seen)
         return Pick(box, replace(agent, results=seen))
 
     @work(thread=True, exclusive=True, group="load")
